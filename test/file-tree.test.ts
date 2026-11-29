@@ -8,11 +8,11 @@ import {
 
 const files = [{ file: "src/ui/view.ts" }, { file: "src/ui/theme.ts" }, { file: "README.md" }]
 
-test("builds sorted trees and collapses unary directory chains", () => {
+test("builds trees in file order and collapses unary directory chains", () => {
   const tree = buildFileTree(files)
   const rows = flattenFileTree(tree, new Set(tree.nodes.map((node) => node.id)))
-  expect(rows.map((row) => row.name)).toEqual(["src/ui", "theme.ts", "view.ts", "README.md"])
-  expect(rows[1]?.fileIndex).toBe(1)
+  expect(rows.map((row) => row.name)).toEqual(["src/ui", "view.ts", "theme.ts", "README.md"])
+  expect(rows[1]?.fileIndex).toBe(0)
 })
 
 test("collapses directories and clamps file navigation", () => {

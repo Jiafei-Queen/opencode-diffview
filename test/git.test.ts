@@ -57,6 +57,16 @@ test("branch combines committed and local changes", async () => {
   expect(result.base).toBe("main")
 })
 
+test("orders files by path", async () => {
+  for (const file of ["src/ui/viewer.tsx", "src/index.ts", "README.md"]) {
+    await Bun.write(path.join(directory, file), "value\n")
+  }
+  const result = await createGitProvider(directory, "working").diff({ source: "working" })
+  expect(result.files.map((file) => file.file)).toEqual([
+    "README.md", "src/index.ts", "src/ui/viewer.tsx", "tracked.txt", "untracked.txt",
+  ])
+})
+
 test("lists local and remote branches with filtering", async () => {
   const branches = await createGitProvider(directory, "working").branches?.("feat")
   expect(branches).toEqual(["feature"])

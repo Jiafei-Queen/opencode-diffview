@@ -25,6 +25,8 @@ export type FileTreeRow = {
 export function buildFileTree(files: readonly FileTreeItem[]): FileTree {
   const roots: number[] = []
   const nodes: FileTreeNode[] = []
+  // Nodes are appended in input order, which is the diff pane's order: the tree
+  // mirrors the patch list instead of applying a second, different sort.
   const directoryByPath = new Map<string, number>()
   files.forEach((file, fileIndex) => {
     const segments = file.file.split("/").filter(Boolean)
@@ -46,8 +48,6 @@ export function buildFileTree(files: readonly FileTreeItem[]): FileTree {
     })
   })
   const tree = { roots, nodes }
-  tree.roots.sort((left, right) => compareFileTreeNodes(tree, left, right))
-  tree.nodes.forEach((node) => node.children.sort((left, right) => compareFileTreeNodes(tree, left, right)))
   return tree
 }
 
@@ -73,15 +73,6 @@ function collapsedChain(tree: FileTree, id: number): FileTreeNode[] {
   const child = node.children.length === 1 ? tree.nodes[node.children[0]!] : undefined
   if (child?.kind !== "directory") return [node]
   return [node, ...collapsedChain(tree, child.id)]
-}
-
-export function compareFileTreeNodes(tree: FileTree, left: number, right: number) {
-  const leftNode = tree.nodes[left]!
-  const rightNode = tree.nodes[right]!
-  if (leftNode.kind !== rightNode.kind) return leftNode.kind === "directory" ? -1 : 1
-  if (leftNode.name < rightNode.name) return -1
-  if (leftNode.name > rightNode.name) return 1
-  return left - right
 }
 
 export function fileTreeFileSelection(tree: FileTree, fileIndex: number) {

@@ -53,7 +53,7 @@ export function createGitProvider(cwd: string, initialMode: DiffSource, selected
     const files = parsePatch(patch)
     if (source !== "committed") files.push(...await untracked(cwd, git, signal))
     return {
-      files: files.sort((left, right) => left.file.localeCompare(right.file)),
+      files: files.sort((left, right) => left.file < right.file ? -1 : left.file > right.file ? 1 : 0),
       detail: source === "working" ? "vs HEAD" : `vs ${baseRef}`,
       base: baseRef,
     }

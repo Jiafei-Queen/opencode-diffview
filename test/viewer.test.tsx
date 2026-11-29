@@ -183,6 +183,35 @@ test("marks the file at the viewport top after marking a lower file", async () =
   }
 })
 
+test("keeps the file tree in the diff pane order", async () => {
+  const file = (name: string) =>
+    `diff --git a/${name} b/${name}\nnew file mode 100644\n--- /dev/null\n+++ b/${name}\n@@ -0,0 +1,2 @@\n+one\n+two\n`
+  const patch = file("docs/development/architecture.md") + file("src/index.ts") + file("src/ui/viewer.tsx")
+  const app = await testRender(() => (
+    <ThemeProvider mode="dark">
+      <DiffViewer provider={createPatchProvider(patch)} onClose={() => {}} />
+    </ThemeProvider>
+  ), { width: 120, height: 24, kittyKeyboard: true })
+  try {
+    await settle(app)
+    expect(fileRowOrder(app.renderer.root)).toEqual([0, 1, 2])
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+function fileRowOrder(root: Renderable): number[] {
+  const rows: number[] = []
+  const visit = (node: Renderable) => {
+    if (node.id?.startsWith("diff-file-row-")) {
+      rows.push(Number(node.id.slice("diff-file-row-".length)))
+    }
+    node.getChildren().forEach(visit)
+  }
+  visit(root)
+  return rows
+}
+
 function highlightedTreeRow(root: Renderable): number | undefined {
   for (let fileIndex = 0; ; fileIndex++) {
     const row = root.findDescendantById(`diff-file-row-${fileIndex}`)
