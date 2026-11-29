@@ -90,9 +90,12 @@ input may use a non-TTY stdin; interactive keys then come from a separately
 opened terminal: `/dev/tty` on POSIX, and on Windows a read/write `CONIN$`
 stream whose raw mode is applied via `SetConsoleMode` FFI
 (`src/util/win32-tty.ts`), because Bun's `tty.ReadStream.setRawMode` only
-works on fd 0 there. After the viewer closes and pending config writes flush,
-the CLI exits explicitly: a `tty.ReadStream` on `/dev/tty` keeps Bun's event
-loop alive even after `destroy()`.
+works on fd 0 there. Piped patch input (`ocdiff -`) is POSIX-only: Bun on
+Windows cannot consume a piped fd 0 and reopen the console for keys in the
+same process, so the CLI rejects it with a message pointing at `--patch <file>`
+or bash/zsh process substitution. After the viewer closes and pending config
+writes flush, the CLI exits explicitly: a `tty.ReadStream` on `/dev/tty` keeps
+Bun's event loop alive even after `destroy()`.
 
 ## Testing
 

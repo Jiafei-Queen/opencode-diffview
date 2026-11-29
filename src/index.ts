@@ -41,6 +41,13 @@ async function main() {
   }
   if (args.type !== "run") return
   if (!process.stdout.isTTY) throw new Error("ocdiff requires an interactive terminal on stdout.")
+  if (args.patch === "-" && process.platform === "win32" && !process.stdin.isTTY) {
+    throw new Error(
+      "Piped stdin patch input (-) is not supported on Windows: the console cannot be reopened "
+      + "for interactive input while stdin is a pipe. Use --patch <file>, or process substitution "
+      + "in bash/zsh: ocdiff --patch <(git diff HEAD~3).",
+    )
+  }
 
   const stored = await loadSettings()
   const settings = applyOverrides(stored, args.overrides)

@@ -165,7 +165,8 @@ Git options:
 
 Input:
   --patch <file>             Read a unified diff from a file; use - for stdin
-  -                          Read a unified diff from stdin
+  -                          Read a unified diff from stdin (POSIX only; on
+                             Windows use --patch <file> or bash/zsh <(...))
 
 Saved reviews:
   --list-saved               List saved reviews
