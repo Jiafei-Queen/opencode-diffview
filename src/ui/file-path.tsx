@@ -5,7 +5,13 @@ import { createMemo } from "solid-js"
 const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" })
 const stringWidth = Bun.stringWidth
 
-export function FilePath(props: { value: string; maxWidth: number; fg?: RGBA; basenameFg?: RGBA }) {
+export function FilePath(props: {
+  value: string
+  maxWidth: number
+  fg?: RGBA
+  basenameFg?: RGBA
+  basenameBold?: boolean
+}) {
   const display = createMemo(() => {
     const value = truncateFilePath(props.value, props.maxWidth)
     const index = Math.max(value.lastIndexOf("/"), value.lastIndexOf("\\"))
@@ -14,7 +20,7 @@ export function FilePath(props: { value: string; maxWidth: number; fg?: RGBA; ba
   return (
     <text fg={props.fg} wrapMode="none" truncate>
       <span style={{ fg: props.fg }}>{display().parent}</span>
-      <span style={{ fg: props.basenameFg ?? props.fg }}>{display().basename}</span>
+      <span style={{ fg: props.basenameFg ?? props.fg, bold: props.basenameBold }}>{display().basename}</span>
     </text>
   )
 }

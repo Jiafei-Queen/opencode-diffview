@@ -37,6 +37,7 @@ import {
   toggleFileTreeDirectory,
   type FileTreeRow,
 } from "./file-tree"
+import { tint } from "./color"
 import { DiffViewerFileTree } from "./file-tree-view"
 import { FilePath } from "./file-path"
 import { DiffViewerImage, isDiffImageFile } from "./image"
@@ -46,6 +47,11 @@ import { useSyntax, useTheme, useThemeControls } from "./theme"
 
 const MIN_SPLIT_WIDTH = 100
 const COMPACT_MAX_WIDTH = 87
+// Low-alpha tints keep the patch header states subtle: several themes use the
+// raw accent as their focused surface, which is too bright for a wide header.
+const SELECTED_HEADER_TINT = 0.12
+const HOVERED_HEADER_TINT = 0.05
+const HOVERED_BUTTON_TINT = 0.08
 
 type DialogState =
   | { type: "source" }
@@ -151,9 +157,10 @@ export function DiffViewer(props: {
   let scroll: ScrollBoxRenderable | undefined
   // Reactive mirror of scroll.scrollTop so the tree highlight follows scrolling.
   const [scrollTop, setScrollTop] = createSignal(0, { equals: false })
-  // Set while scrollToFile is scrolling; every other offset change is user input
-  // and drops the navigation selection so the viewport top wins.
+  // Programmatic scrolls and layout reflows must not count as user scrolling.
   let navigating = false
+  let reflowing = false
+  let reflowTimer: ReturnType<typeof setTimeout> | undefined
   const fileIndexes = createMemo(() => files().map((_, index) => index))
   const visibleFiles = createMemo((): { file: DiffFile; fileIndex: number }[] => {
     const all = files().map((file, fileIndex) => ({ file, fileIndex }))
@@ -205,28 +212,42 @@ export function DiffViewer(props: {
     }, 150)
   })
   onCleanup(() => clearTimeout(progressTimer))
+  onCleanup(() => clearTimeout(reflowTimer))
 
   function currentFileIndex(): number | undefined {
-    const candidates = single() && selectedFile() !== undefined ? [selectedFile()!] : fileIndexes()
-    if (!scroll) return selectedFile() ?? candidates[0]
-    const top = scrollTop()
     const selected = selectedFile()
-    if (selected !== undefined && candidates.includes(selected)) {
-      const node = patchNodes.get(selected)
-      const position = node ? node.y - scroll.content.y : undefined
-      if (position !== undefined && position >= top && position < top + scroll.viewport.height) return selected
-    }
-    return candidates.findLast((fileIndex) => {
+    if (selected !== undefined) return selected
+    if (!scroll) return fileIndexes()[0]
+    const top = scrollTop()
+    return fileIndexes().findLast((fileIndex) => {
       const node = patchNodes.get(fileIndex)
       return node ? node.y - scroll!.content.y <= top + 1 : false
-    }) ?? selected ?? candidates[0]
+    }) ?? fileIndexes()[0]
+  }
+
+  // Selection is independent of scrolling: clicking a file in the patch pane
+  // selects it even when it cannot reach the viewport top. Scrolling drops the
+  // selection so the file at the viewport top becomes current again.
+  function selectFile(fileIndex: number | undefined) {
+    if (fileIndex === undefined) return
+    setSelectedFile(fileIndex)
+    const selection = fileTreeFileSelection(fileTree(), fileIndex)
+    if (selection) {
+      setExpandedNodes((current) => {
+        let next: Set<number> | undefined
+        for (const id of selection.expandedNodes) {
+          if (current.has(id)) continue
+          next ??= new Set(current)
+          next.add(id)
+        }
+        return next ?? current
+      })
+    }
   }
 
   function scrollToFile(fileIndex: number | undefined) {
     if (fileIndex === undefined) return
-    setSelectedFile(fileIndex)
-    const selection = fileTreeFileSelection(fileTree(), fileIndex)
-    if (selection) setExpandedNodes((current) => new Set([...current, ...selection.expandedNodes]))
+    selectFile(fileIndex)
     renderer.requestAnimationFrame(() => {
       const node = patchNodes.get(fileIndex)
       if (node && scroll) {
@@ -240,12 +261,32 @@ export function DiffViewer(props: {
     })
   }
 
+  // Collapsing a reviewed file reflows the content and can clamp the scroll
+  // offset. Keep the selection through that layout instead of treating the
+  // clamp as a user scroll.
+  function keepSelectionThroughLayout() {
+    reflowing = true
+    clearTimeout(reflowTimer)
+    reflowTimer = setTimeout(() => (reflowing = false), 250)
+    scroll?.afterLayout(() => {
+      reflowing = false
+      clearTimeout(reflowTimer)
+    })
+  }
+
+  // Scrolling by hand returns the viewer to "viewport top wins"; programmatic
+  // navigation keeps its selection until the user scrolls.
+  function clearSelection() {
+    setSelectedFile(undefined)
+  }
+
   function moveFile(offset: number) {
     scrollToFile(movePatchFileIndex(fileIndexes(), currentFileIndex(), offset))
   }
 
   function moveHunk(offset: number) {
     if (!scroll) return
+    clearSelection()
     const nodes = visibleFiles().flatMap((entry) => [...(patchDiffs.get(entry.fileIndex)?.hunks() ?? [])])
       .filter((node) => !node.isDestroyed)
       .sort((left, right) => left.y - right.y)
@@ -258,17 +299,20 @@ export function DiffViewer(props: {
   }
 
   function page(direction: number, divisor = 1) {
+    clearSelection()
     if (scroll) scroll.scrollBy(direction * Math.max(1, Math.floor(scroll.viewport.height / divisor)))
   }
 
   function scrollByLines(direction: number) {
+    clearSelection()
     if (scroll) scroll.scrollBy(direction * lineStep())
   }
 
-  function toggleReviewed(fileIndex: number) {
+  function toggleReviewed(fileIndex: number, anchor = false) {
     const file = files()[fileIndex]
     if (!file) return
     const wasReviewed = reviewed().has(file.file)
+    keepSelectionThroughLayout()
     setReviewed((current) => {
       const next = new Set(current)
       if (wasReviewed) next.delete(file.file)
@@ -278,10 +322,11 @@ export function DiffViewer(props: {
     if (single() && !wasReviewed) {
       const next = movePatchFileIndex(fileIndexes(), fileIndex, 1)
       if (next !== fileIndex) scrollToFile(next)
+      return
     }
     // Collapsing shrinks the content above the viewport; keep the file's
     // header at the top instead of jumping past the following files.
-    if (!single() && !wasReviewed) scrollToFile(fileIndex)
+    if (anchor && !wasReviewed) scrollToFile(fileIndex)
   }
 
   function showNotice(text: string) {
@@ -617,6 +662,7 @@ export function DiffViewer(props: {
     if (event.name === "home" || event.name === "g" && !event.shift) {
       event.preventDefault()
       if (event.name === "home" || lastG) {
+        clearSelection()
         scroll?.scrollTo(0)
         lastG = false
       } else {
@@ -628,6 +674,7 @@ export function DiffViewer(props: {
     lastG = false
     if (event.name === "end" || event.name === "g" && event.shift) {
       event.preventDefault()
+      clearSelection()
       if (scroll) scroll.scrollTo(scroll.scrollHeight)
       return
     }
@@ -682,7 +729,7 @@ export function DiffViewer(props: {
     if (event.name === "m") {
       event.preventDefault()
       const current = currentFileIndex()
-      if (current !== undefined) toggleReviewed(current)
+      if (current !== undefined) toggleReviewed(current, selectedFile() === undefined)
       return
     }
     if (event.name === "?" || event.name === "/" && event.shift) {
@@ -744,35 +791,66 @@ export function DiffViewer(props: {
                   element.scrollAcceleration = wheelAcceleration(wheelSpeed)
                   element.verticalScrollBar.onChange = (position) => {
                     setScrollTop(position)
-                    if (!navigating) setSelectedFile(undefined)
+                    if (!navigating && !reflowing) setSelectedFile(undefined)
                   }
+                  element.onMouseScroll = () => clearSelection()
                   element.afterLayout(() => setScrollTop(element.scrollTop))
                 }}
                   flexGrow={1} minHeight={0} verticalScrollbarOptions={{ visible: false }}
                   horizontalScrollbarOptions={{ visible: false }}>
                   <For each={visibleFiles()}>{(entry, index) => {
                     const isReviewed = () => reviewed().has(entry.file.file)
+                    const [hovered, setHovered] = createSignal(false)
+                    const [markHovered, setMarkHovered] = createSignal(false)
                     const background = () => isReviewed() ? theme.background.raised.high : theme.diff.background.context
+                    const selected = () => currentFileIndex() === entry.fileIndex
+                    // Selection and hover are low-alpha tints over the header's
+                    // own surface: theme focused/accent colors can be very bright.
+                    const headerBackground = () => selected()
+                      ? tint(background(), theme.text.action.primary.selected, SELECTED_HEADER_TINT)
+                      : hovered() ? tint(background(), theme.text.base, HOVERED_HEADER_TINT) : background()
+                    const basenameFg = () => selected() || hovered() ? theme.text.base
+                      : isReviewed() ? theme.text.muted : theme.text.base
                     const image = () => isDiffImageFile(entry.file.file)
                     return (
                       <box ref={(node: BoxRenderable) => {
                         patchNodes.set(entry.fileIndex, node)
                         onCleanup(() => patchNodes.delete(entry.fileIndex))
-                      }}>
+                      }} onMouseOver={() => setHovered(true)} onMouseOut={() => setHovered(false)}
+                        onMouseUp={(event) => {
+                          if (event.button !== MouseButton.LEFT) return
+                          event.stopPropagation()
+                          selectFile(entry.fileIndex)
+                        }}>
                         <Show when={index() > 0}><box height={1} backgroundColor={theme.background.base} /></Show>
                         <box backgroundColor={background()} marginLeft={inset()} marginRight={inset()}>
+                          <box height={1} flexShrink={0} backgroundColor={theme.diff.background.context} />
                           <box id={`diff-file-header-${entry.fileIndex}`} flexDirection="row" gap={1} flexShrink={0}
-                            height={2} backgroundColor={background()} paddingLeft={compact() ? 2 : 1}
+                            height={2} backgroundColor={headerBackground()} paddingLeft={compact() ? 2 : 1}
                             paddingRight={1} paddingBottom={1} onMouseDown={(event) => openFileMenu(entry.fileIndex, event)}>
                             <box flexGrow={1} minWidth={0}>
-                              <FilePath value={entry.file.file} maxWidth={Math.max(1, patchWidth() - 16)}
-                                fg={theme.text.muted} basenameFg={isReviewed() ? theme.text.muted : theme.text.base} />
+                              <FilePath value={entry.file.file} maxWidth={Math.max(1, patchWidth() - 26)}
+                                fg={theme.text.muted} basenameFg={basenameFg()} basenameBold={selected()} />
                             </box>
                             <Show when={isReviewed()}><text fg={theme.text.muted}>✓</text></Show>
                             <Show when={!image()} fallback={<text fg={theme.text.muted}>Image</text>}>
                               <text fg={isReviewed() ? theme.text.muted : theme.diff.text.added}>+{entry.file.additions}</text>
                               <text fg={isReviewed() ? theme.text.muted : theme.diff.text.removed}>-{entry.file.deletions}</text>
                             </Show>
+                            <box id={`diff-mark-${entry.fileIndex}`} height={1} flexShrink={0}
+                              paddingLeft={1} paddingRight={1}
+                              backgroundColor={markHovered() ? tint(headerBackground(), theme.text.base, HOVERED_BUTTON_TINT) : undefined}
+                              onMouseOver={() => setMarkHovered(true)} onMouseOut={() => setMarkHovered(false)}
+                              onMouseDown={(event) => event.stopPropagation()}
+                              onMouseUp={(event) => {
+                                if (event.button !== MouseButton.LEFT) return
+                                event.stopPropagation()
+                                toggleReviewed(entry.fileIndex)
+                              }}>
+                              <text fg={markHovered() ? theme.text.base : theme.text.muted} selectable={false}>
+                                {isReviewed() ? "unmark" : "mark"}
+                              </text>
+                            </box>
                           </box>
                           <Show when={!isReviewed()}>
                             <Switch fallback={
@@ -859,6 +937,7 @@ export function DiffViewer(props: {
               ["b", "Toggle file tree"], ["s", "Single file"], ["v", "Split/unified"], ["d", "Diff source"],
               ["m", "Mark reviewed"], ["ctrl+s / S", "Save review"], ["r", "Saved reviews"],
               ["t / T", "Next/previous theme"], ["q/Esc", "Close"],
+              ["click", "Select file (diff) · mark (header)"],
             ]}>{([key, label]) => <box flexDirection="row"><text width={24} fg={theme.text.base}>{key}</text>
               <text fg={theme.text.muted}>{label}</text></box>}</For>
           </DialogFrame>

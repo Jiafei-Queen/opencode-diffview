@@ -32,6 +32,15 @@ signals for source, base, selection, reviewed files, layout, and dialogs. It use
 OpenTUI keyboard handling directly. There is no router, panel host, plugin
 registry, background service, updater, or persistent OpenCode configuration.
 
+The file tree highlights the file at the top of the patch viewport. Clicking a
+file in the patch pane selects it without scrolling, so `m` can mark a short
+file that cannot reach the viewport top. Hovering a file lifts its header with a
+neutral tint; the selected header uses a low-alpha accent tint plus a bold
+basename, avoiding the bright focused surface some themes define. User scrolling
+drops the selection and the viewport-top file wins again; programmatic
+navigation and layout reflows keep it. Every file header also has a clickable
+`mark`/`unmark` button for the same toggle.
+
 `DiffViewer` receives an optional `SnapshotPort` and never touches the
 filesystem itself. `src/store/snapshot.ts` implements the port: it writes one
 directory per named review under the machine state directory, validates metadata
