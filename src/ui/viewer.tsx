@@ -149,6 +149,8 @@ export function DiffViewer(props: {
   const patchNodes = new Map<number, BoxRenderable>()
   const patchDiffs = new Map<number, PatchDiffRef>()
   let scroll: ScrollBoxRenderable | undefined
+  // Reactive mirror of scroll.scrollTop so the tree highlight follows scrolling.
+  const [scrollTop, setScrollTop] = createSignal(0, { equals: false })
   const fileIndexes = createMemo(() => files().map((_, index) => index))
   const visibleFiles = createMemo((): { file: DiffFile; fileIndex: number }[] => {
     const all = files().map((file, fileIndex) => ({ file, fileIndex }))
@@ -163,6 +165,9 @@ export function DiffViewer(props: {
     setExpandedNodes(allExpandedFileTreeDirectories(fileTree()))
     setSelectedFile(undefined)
     scroll?.scrollTo(0)
+    // Re-evaluate the highlight after the new file nodes have been laid out;
+    // requestAnimationFrame would run before layout and read stale positions.
+    scroll?.afterLayout(() => setScrollTop(scroll?.scrollTop ?? 0))
     if (savedSignature !== undefined && currentSaved() && reviewSignature() !== savedSignature) {
       savedSignature = undefined
       setCurrentSaved(undefined)
@@ -201,7 +206,7 @@ export function DiffViewer(props: {
   function currentFileIndex(): number | undefined {
     const candidates = single() && selectedFile() !== undefined ? [selectedFile()!] : fileIndexes()
     if (!scroll) return selectedFile() ?? candidates[0]
-    const top = scroll.scrollTop
+    const top = scrollTop()
     const selected = selectedFile()
     if (selected !== undefined && candidates.includes(selected)) {
       const node = patchNodes.get(selected)
@@ -712,7 +717,7 @@ export function DiffViewer(props: {
             <box flexDirection="row" flexGrow={1} minHeight={0}>
               <Show when={showTree()}>
                 <DiffViewerFileTree files={files()} loading={diff.loading} error={diff.error} width={treeWidth()}
-                  selectedFileIndex={selectedFile() ?? currentFileIndex()} reviewedFileNames={reviewed()}
+                  selectedFileIndex={currentFileIndex()} reviewedFileNames={reviewed()}
                   expandedNodes={expandedNodes()} onRowClick={clickRow} onFileContextMenu={openFileMenu}
                   source={sourceLabel()} sourceDetail={detail()}
                   onSwitchSource={activeProvider().modes.length > 1 ? () => openDialog({ type: "source" }) : undefined}
@@ -724,6 +729,8 @@ export function DiffViewer(props: {
                 <scrollbox id="diff-patches" ref={(element: ScrollBoxRenderable) => {
                   scroll = element
                   element.scrollAcceleration = wheelAcceleration(wheelSpeed)
+                  element.verticalScrollBar.onChange = (position) => setScrollTop(position)
+                  element.afterLayout(() => setScrollTop(element.scrollTop))
                 }}
                   flexGrow={1} minHeight={0} verticalScrollbarOptions={{ visible: false }}
                   horizontalScrollbarOptions={{ visible: false }}>

@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
 import { testRender } from "@opentui/solid"
-import { DiffRenderable, type Renderable, type ScrollBoxRenderable } from "@opentui/core"
+import { DiffRenderable, TextAttributes, TextRenderable, type Renderable, type ScrollBoxRenderable } from "@opentui/core"
 import { createPatchProvider } from "../src/provider/patch"
 import { ThemeProvider } from "../src/ui/theme"
 import { DiffViewer } from "../src/ui/viewer"
@@ -94,6 +94,46 @@ test("scrolls by the configured keyboard step and wheel speed", async () => {
     app.renderer.destroy()
   }
 })
+
+test("keeps the file tree highlight in sync with diff scrolling", async () => {
+  const lines = (name: string, count: number) => Array.from({ length: count }, (_, index) => `+${name} ${index}`).join("\n")
+  const patch = `diff --git a/first.txt b/first.txt\nnew file mode 100644\n--- /dev/null\n+++ b/first.txt\n@@ -0,0 +1,200 @@\n${lines("first", 200)}\n`
+    + `diff --git a/second.txt b/second.txt\nnew file mode 100644\n--- /dev/null\n+++ b/second.txt\n@@ -0,0 +1,60 @@\n${lines("second", 60)}\n`
+  const app = await testRender(() => (
+    <ThemeProvider mode="dark">
+      <DiffViewer provider={createPatchProvider(patch)} onClose={() => {}} />
+    </ThemeProvider>
+  ), { width: 120, height: 24, kittyKeyboard: true })
+  try {
+    await settle(app)
+    expect(highlightedTreeRow(app.renderer.root)).toBe(0)
+    const scroll = app.renderer.root.findDescendantById("diff-patches") as ScrollBoxRenderable
+    scroll.scrollTo(210)
+    await settle(app)
+    expect(highlightedTreeRow(app.renderer.root)).toBe(1)
+    scroll.scrollTo(0)
+    await settle(app)
+    expect(highlightedTreeRow(app.renderer.root)).toBe(0)
+    app.mockInput.pressKey("n")
+    await settle(app)
+    expect(highlightedTreeRow(app.renderer.root)).toBe(1)
+    scroll.scrollTo(0)
+    await settle(app)
+    expect(highlightedTreeRow(app.renderer.root)).toBe(0)
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+function highlightedTreeRow(root: Renderable): number | undefined {
+  for (let fileIndex = 0; ; fileIndex++) {
+    const row = root.findDescendantById(`diff-file-row-${fileIndex}`)
+    if (!row) return undefined
+    const bold = (node: Renderable): boolean => (node instanceof TextRenderable
+      && (node.attributes & TextAttributes.BOLD) !== 0) || node.getChildren().some(bold)
+    if (bold(row)) return fileIndex
+  }
+}
 
 function findDiffs(root: Renderable): DiffRenderable[] {
   return [...(root instanceof DiffRenderable ? [root] : []), ...root.getChildren().flatMap(findDiffs)]
