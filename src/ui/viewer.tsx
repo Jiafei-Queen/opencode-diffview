@@ -151,6 +151,9 @@ export function DiffViewer(props: {
   let scroll: ScrollBoxRenderable | undefined
   // Reactive mirror of scroll.scrollTop so the tree highlight follows scrolling.
   const [scrollTop, setScrollTop] = createSignal(0, { equals: false })
+  // Set while scrollToFile is scrolling; every other offset change is user input
+  // and drops the navigation selection so the viewport top wins.
+  let navigating = false
   const fileIndexes = createMemo(() => files().map((_, index) => index))
   const visibleFiles = createMemo((): { file: DiffFile; fileIndex: number }[] => {
     const all = files().map((file, fileIndex) => ({ file, fileIndex }))
@@ -226,7 +229,14 @@ export function DiffViewer(props: {
     if (selection) setExpandedNodes((current) => new Set([...current, ...selection.expandedNodes]))
     renderer.requestAnimationFrame(() => {
       const node = patchNodes.get(fileIndex)
-      if (node && scroll) scroll.scrollTo(Math.max(0, node.y - scroll.content.y - 1))
+      if (node && scroll) {
+        navigating = true
+        try {
+          scroll.scrollTo(Math.max(0, node.y - scroll.content.y - 1))
+        } finally {
+          navigating = false
+        }
+      }
     })
   }
 
@@ -269,6 +279,9 @@ export function DiffViewer(props: {
       const next = movePatchFileIndex(fileIndexes(), fileIndex, 1)
       if (next !== fileIndex) scrollToFile(next)
     }
+    // Collapsing shrinks the content above the viewport; keep the file's
+    // header at the top instead of jumping past the following files.
+    if (!single() && !wasReviewed) scrollToFile(fileIndex)
   }
 
   function showNotice(text: string) {
@@ -729,7 +742,10 @@ export function DiffViewer(props: {
                 <scrollbox id="diff-patches" ref={(element: ScrollBoxRenderable) => {
                   scroll = element
                   element.scrollAcceleration = wheelAcceleration(wheelSpeed)
-                  element.verticalScrollBar.onChange = (position) => setScrollTop(position)
+                  element.verticalScrollBar.onChange = (position) => {
+                    setScrollTop(position)
+                    if (!navigating) setSelectedFile(undefined)
+                  }
                   element.afterLayout(() => setScrollTop(element.scrollTop))
                 }}
                   flexGrow={1} minHeight={0} verticalScrollbarOptions={{ visible: false }}

@@ -125,6 +125,64 @@ test("keeps the file tree highlight in sync with diff scrolling", async () => {
   }
 })
 
+test("anchors the viewport to the file when marking it reviewed", async () => {
+  const lines = (name: string, count: number) => Array.from({ length: count }, (_, index) => `+${name} ${index}`).join("\n")
+  const file = (name: string, count: number) =>
+    `diff --git a/${name} b/${name}\nnew file mode 100644\n--- /dev/null\n+++ b/${name}\n@@ -0,0 +1,${count} @@\n${lines(name, count)}\n`
+  const app = await testRender(() => (
+    <ThemeProvider mode="dark">
+      <DiffViewer provider={createPatchProvider(file("io.txt", 200) + file("main.txt", 60) + file("ctx.txt", 60))}
+        onClose={() => {}} />
+    </ThemeProvider>
+  ), { width: 120, height: 24, kittyKeyboard: true })
+  try {
+    await settle(app)
+    const scroll = app.renderer.root.findDescendantById("diff-patches") as ScrollBoxRenderable
+    scroll.scrollTo(100)
+    await settle(app)
+    app.mockInput.pressKey("m")
+    await settle(app)
+    expect(scroll.scrollTop).toBe(0)
+    const frame = app.captureCharFrame()
+    expect(frame).toContain("io.txt")
+    expect(frame).toContain("main.txt")
+    expect(frame).toContain("main.txt 0")
+    expect(frame).not.toContain("ctx.txt 0")
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("marks the file at the viewport top after marking a lower file", async () => {
+  const lines = (name: string, count: number) => Array.from({ length: count }, (_, index) => `+${name} ${index}`).join("\n")
+  const file = (name: string, count: number) =>
+    `diff --git a/${name} b/${name}\nnew file mode 100644\n--- /dev/null\n+++ b/${name}\n@@ -0,0 +1,${count} @@\n${lines(name, count)}\n`
+  const app = await testRender(() => (
+    <ThemeProvider mode="dark">
+      <DiffViewer provider={createPatchProvider(file("arch.md", 200) + file("cli.ts", 60))} onClose={() => {}} />
+    </ThemeProvider>
+  ), { width: 120, height: 24, kittyKeyboard: true })
+  try {
+    await settle(app)
+    const scroll = app.renderer.root.findDescendantById("diff-patches") as ScrollBoxRenderable
+    scroll.scrollTo(210)
+    await settle(app)
+    app.mockInput.pressKey("m")
+    await settle(app)
+    expect(app.captureCharFrame()).toContain("1/2")
+    // Top of the viewport is back inside arch.md while cli.ts is still visible below.
+    scroll.scrollTo(180)
+    await settle(app)
+    app.mockInput.pressKey("m")
+    await settle(app)
+    const frame = app.captureCharFrame()
+    expect(frame).toContain("2/2")
+    expect(frame).not.toContain("0/2")
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 function highlightedTreeRow(root: Renderable): number | undefined {
   for (let fileIndex = 0; ; fileIndex++) {
     const row = root.findDescendantById(`diff-file-row-${fileIndex}`)
