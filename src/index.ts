@@ -116,13 +116,22 @@ async function main() {
 }
 
 async function openTerminalInput() {
-  const device = process.platform === "win32" ? "CONIN$" : "/dev/tty"
-  const fd = openSync(device, "r")
+  if (process.platform === "win32") {
+    const { openConsoleInput } = await import("./util/win32-tty")
+    return openConsoleInput()
+  }
+  const fd = openSync("/dev/tty", "r")
   return new ReadStream(fd)
 }
 
-main().catch((error) => {
-  console.error(`ocdiff: ${error instanceof Error ? error.message : String(error)}`)
-  if (process.env.OCDIFF_DEBUG) console.error(error)
-  process.exitCode = 1
-})
+main().then(
+  // A tty.ReadStream opened on /dev/tty keeps Bun's event loop alive even
+  // after destroy(), so exit explicitly once the terminal is restored and
+  // pending writes have flushed.
+  () => process.exit(process.exitCode ?? 0),
+  (error) => {
+    console.error(`ocdiff: ${error instanceof Error ? error.message : String(error)}`)
+    if (process.env.OCDIFF_DEBUG) console.error(error)
+    process.exit(1)
+  },
+)

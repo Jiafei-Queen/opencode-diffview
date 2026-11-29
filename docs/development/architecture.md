@@ -86,8 +86,13 @@ both settings and saved reviews.
 
 `src/ui/app.tsx` owns the OpenTUI renderer. Closing the viewer destroys the
 renderer and restores the terminal. A non-interactive stdout is rejected. Patch
-input may use a non-TTY stdin, but the process must be able to open `/dev/tty`
-(or `CONIN$` on Windows) for interactive keys.
+input may use a non-TTY stdin; interactive keys then come from a separately
+opened terminal: `/dev/tty` on POSIX, and on Windows a read/write `CONIN$`
+stream whose raw mode is applied via `SetConsoleMode` FFI
+(`src/util/win32-tty.ts`), because Bun's `tty.ReadStream.setRawMode` only
+works on fd 0 there. After the viewer closes and pending config writes flush,
+the CLI exits explicitly: a `tty.ReadStream` on `/dev/tty` keeps Bun's event
+loop alive even after `destroy()`.
 
 ## Testing
 
@@ -97,8 +102,8 @@ input may use a non-TTY stdin, but the process must be able to open `/dev/tty`
 - `test/cli.test.ts`: argument validation
 - `test/settings.test.ts`: config defaults, validation, overrides, and disk round-trips
 - `test/snapshot.test.ts`: saved review storage, naming, progress, and validation
-- `test/viewer.test.tsx`: real OpenTUI frames, layouts, review, errors, and
-  large-file mount counts
+- `test/viewer.test.tsx`: real OpenTUI frames, layouts, review, errors,
+  scroll-following highlight, and large-file mount counts
 - `test/viewer-settings.test.tsx`: persisted preferences and layout callbacks
 - `test/viewer-snapshot.test.tsx`: saving, listing, opening, deleting, and
   progress recording in the viewer
