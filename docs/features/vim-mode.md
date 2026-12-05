@@ -52,9 +52,15 @@ as `m` and `:mark` follow the cursor.
 ## VISUAL
 
 `v` starts characterwise selection and `V` starts linewise selection. Motions
-extend the selection. `y` copies it with OSC 52 and returns to NORMAL. `Esc`
-cancels. `o` swaps the anchor and focus. VISUAL is limited to the file where it
-started: motions stop at that file's boundaries and file navigation is ignored.
+extend the selection. `y` copies it to the system clipboard and returns to
+NORMAL. The copy writes to the host clipboard when one is available and also
+uses OSC 52, which covers remote terminals. `Esc` cancels. `o` swaps the anchor
+and focus. VISUAL is limited to the file where it started: motions stop at that
+file's boundaries and file navigation is ignored.
+
+In the OpenCode keymap, dragging with the left mouse button copies the selected
+text on release and shows a temporary "Copied to clipboard" toast. Mouse
+selection does not trigger that copy in Vim mode, where `y` is explicit.
 
 The selection is stored as a structured range of file, hunk, diff line and
 column, which is intended to be the input for a future comment action. The

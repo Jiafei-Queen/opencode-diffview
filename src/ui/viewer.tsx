@@ -6,6 +6,7 @@ import {
   type InputRenderable,
   type MouseEvent,
   type ScrollBoxRenderable,
+  type Selection,
 } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid"
 import {
@@ -42,6 +43,7 @@ import {
   type FileTreeRow,
 } from "./file-tree"
 import { tint } from "./color"
+import type { ClipboardPort } from "./clipboard"
 import { DiffViewerFileTree } from "./file-tree-view"
 import { FilePath } from "./file-path"
 import { DiffViewerImage, isDiffImageFile } from "./image"
@@ -94,6 +96,7 @@ export function DiffViewer(props: {
   snapshots?: SnapshotPort
   workspace?: string
   snapshot?: OpenSnapshot
+  clipboard?: ClipboardPort
   onClose: () => void
 }) {
   const theme = useTheme()
@@ -140,10 +143,12 @@ export function DiffViewer(props: {
   const [savedError, setSavedError] = createSignal<string>()
   const [savedLoading, setSavedLoading] = createSignal(false)
   const [notice, setNotice] = createSignal("")
+  const [toast, setToast] = createSignal("")
   let restoreGeneration: number | undefined = props.snapshot === undefined ? undefined : 0
   let patchMouseDown: { x: number; y: number } | undefined
   let savedSignature: string | undefined
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
+  let toastTimer: ReturnType<typeof setTimeout> | undefined
   const fileTree = createMemo(() => buildFileTree(files()))
   const SAVED_ROWS = 8
   const savedWindow = createMemo(() => {
@@ -224,6 +229,7 @@ export function DiffViewer(props: {
   })
   onCleanup(() => clearTimeout(progressTimer))
   onCleanup(() => clearTimeout(reflowTimer))
+  onCleanup(() => clearTimeout(toastTimer))
 
   function currentFileIndex(): number | undefined {
     const selected = selectedFile()
@@ -369,6 +375,35 @@ export function DiffViewer(props: {
     clearTimeout(noticeTimer)
     noticeTimer = setTimeout(() => setNotice(""), 4000)
   }
+
+  function showToast(text: string) {
+    setToast(text)
+    clearTimeout(toastTimer)
+    toastTimer = setTimeout(() => setToast(""), 3000)
+  }
+
+  function copyText(text: string): Promise<boolean> {
+    if (props.clipboard) return props.clipboard.write(text)
+    try {
+      return Promise.resolve(renderer.copyToClipboardOSC52(text))
+    } catch {
+      return Promise.resolve(false)
+    }
+  }
+
+  function copySelection(selection: Selection) {
+    if (keymap() !== "opencode") return
+    // A plain click creates an empty "cell" selection; only a real drag has text.
+    if (selection.isStart && selection.behavior === "cell") return
+    const text = selection.getSelectedText()
+    if (text.length === 0) return
+    void copyText(text)
+      .then((copied) => showToast(copied ? "Copied to clipboard" : "Clipboard is unavailable."))
+      .catch(() => showToast("Clipboard is unavailable."))
+  }
+
+  renderer.on("selection", copySelection)
+  onCleanup(() => renderer.off("selection", copySelection))
 
   function openSaveDialog(name?: string) {
     const port = props.snapshots
@@ -657,6 +692,7 @@ export function DiffViewer(props: {
       setTheme: (name) => themeControls.setTheme(name),
       markReviewed: markCurrentFile,
       setKeymap: changeKeymap,
+      copy: copyText,
       notice: showNotice,
     },
   })
@@ -947,7 +983,7 @@ export function DiffViewer(props: {
       ["b", "Toggle file tree"], ["s", "Single file"], ["v", "Split/unified"], ["d", "Diff source"],
       ["m", "Mark reviewed"], ["ctrl+s / S", "Save review"], ["r", "Saved reviews"],
       ["t / T", "Next/previous theme"], ["q/Esc", "Close"],
-      ["click", "Select file (diff) · mark (header)"],
+      ["drag", "Copy selected text"], ["click", "Select file (diff) · mark (header)"],
     ]
   }
 
@@ -1128,6 +1164,15 @@ export function DiffViewer(props: {
           <Help />
         </box>
       </Show>
+      <Show when={toast()}>{(message) =>
+        <box position="absolute" top={1} right={2} zIndex={2000}
+          maxWidth={Math.max(1, Math.min(60, dimensions().width - 6))}
+          border={["left", "right"]} borderColor={theme.text.feedback.info.base}
+          backgroundColor={theme.background.raised.high}
+          paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1}>
+          <text fg={theme.text.base} wrapMode="word">{message()}</text>
+        </box>
+      }</Show>
       <Show when={dialog()}>{(state) => <>
         <Show when={state().type === "source"}>
           <Picker title="Diff source" options={sourceOptions()} index={dialogIndex()}

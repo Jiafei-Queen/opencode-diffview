@@ -83,6 +83,7 @@ export type VimActions = {
   readonly setTheme: (name: string) => boolean
   readonly markReviewed: () => void
   readonly setKeymap: (value: Keymap) => void
+  readonly copy: (text: string) => Promise<boolean>
   readonly notice: (text: string) => void
 }
 
@@ -786,15 +787,11 @@ export function createVimController(options: VimControllerOptions): VimControlle
       options.actions.notice("Nothing to copy.")
       return
     }
-    try {
-      if (options.renderer.copyToClipboardOSC52(text)) {
-        options.actions.notice(`Copied ${count} line${count === 1 ? "" : "s"}.`)
-      } else {
-        options.actions.notice("Clipboard is unavailable.")
-      }
-    } catch {
-      options.actions.notice("Clipboard is unavailable.")
-    }
+    void options.actions.copy(text)
+      .then((copied) => options.actions.notice(copied
+        ? `Copied ${count} line${count === 1 ? "" : "s"}.`
+        : "Clipboard is unavailable."))
+      .catch(() => options.actions.notice("Clipboard is unavailable."))
   }
 
   function openPrompt(kind: "command" | "search", direction: 1 | -1) {

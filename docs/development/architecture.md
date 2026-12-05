@@ -47,6 +47,14 @@ document/search model, and a render adapter:
   cursor, and drives OpenTUI text selection.
 - `view.tsx` renders the status line and the `:` / `/` input.
 
+`src/ui/clipboard.ts` owns the clipboard boundary. It writes through the
+OpenTUI host clipboard and OSC 52 together, falling back to OSC 52 when the host
+is unavailable. `DiffViewer` takes an optional `ClipboardPort` so tests can
+observe writes without touching the real clipboard. In OpenCode mode the
+renderer's `selection` event copies completed mouse drags and shows a toast;
+Vim mode routes `y` and `yy` through the same port and reports in the status
+line.
+
 Dialogs keep priority over both keymaps. Vim mode suspends its cursor and
 selection while a dialog is open. `v` is migrated to VISUAL and layout moves to
 `:diff`; file navigation moves from `n`/`p` to `}`/`{` because `n`/`N` are search
@@ -148,6 +156,8 @@ Bun's event loop alive even after `destroy()`.
   search/smartcase, selection text, commands, and hunk/file navigation
 - `test/viewer-vim.test.tsx`: Vim modes, visual selection, search, conflict keys,
   status line, and keymap switching
+- `test/viewer-copy.test.tsx`: copy-on-select, the clipboard toast, Vim yanks,
+  and the clipboard port boundary
 - `test/themes.test.ts`: theme resolution, mode fallback, labels, and cycling
 - `test/theme-switch.test.tsx`: real frames, syntax replacement, footer labels,
   reviewed-state retention, and base-search input isolation

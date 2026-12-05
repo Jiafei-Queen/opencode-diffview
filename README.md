@@ -26,6 +26,7 @@ was extracted from.
 - All 34 bundled OpenCode color themes with runtime `t` / `T` switching
 - Dark and light modes
 - OpenCode or Vim keybindings with NORMAL, VISUAL and COMMAND modes
+- Copy-on-select in OpenCode mode and `y` / `yy` in Vim mode, with host clipboard and OSC 52 support
 - Persistent theme, layout, keymap, and scroll settings
 
 ## Install from source
@@ -106,6 +107,7 @@ The default keymap is OpenCode. Start with `--keymap vim` or set
 | `Ctrl+S` / `S` | Save a named review snapshot |
 | `r` | Open saved reviews |
 | `?` | Help |
+| Mouse drag | Copy selected text and show a toast |
 | `q`, `Esc`, `Ctrl+C` | Close |
 
 ### Vim keymap
