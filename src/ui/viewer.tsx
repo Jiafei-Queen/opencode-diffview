@@ -177,6 +177,9 @@ export function DiffViewer(props: {
     return all.filter((entry) => entry.fileIndex === current)
   })
   let lastG = false
+  // View to restore when leaving single-file mode; the offset is only applied
+  // while the single view has not scrolled since it was entered.
+  let singleRestore: { fileIndex: number; offset: number; enteredScrollTop?: number } | undefined
 
   createEffect(() => {
     files()
@@ -244,7 +247,7 @@ export function DiffViewer(props: {
   // Selection is independent of scrolling: clicking a file in the patch pane
   // selects it even when it cannot reach the viewport top. Scrolling drops the
   // selection so the file at the viewport top becomes current again.
-  function selectFile(fileIndex: number | undefined) {
+  function selectFile(fileIndex: number | undefined, moveCursor = true) {
     if (fileIndex === undefined) return
     setSelectedFile(fileIndex)
     const selection = fileTreeFileSelection(fileTree(), fileIndex)
@@ -259,24 +262,37 @@ export function DiffViewer(props: {
         return next ?? current
       })
     }
-    if (keymap() === "vim") {
+    if (moveCursor && keymap() === "vim") {
       renderer.requestAnimationFrame(() => vimApi?.moveCursorToFile(fileIndex))
     }
   }
 
-  function scrollToFile(fileIndex: number | undefined) {
+  // Offset of the viewport from the file header, used to keep the scroll
+  // position across layout changes such as toggling single-file mode.
+  function fileScrollOffset(fileIndex: number): number {
+    const node = patchNodes.get(fileIndex)
+    if (!node || !scroll) return 0
+    return scroll.scrollTop - (node.y - scroll.content.y - 1)
+  }
+
+  function scrollToFile(
+    fileIndex: number | undefined,
+    offset = 0,
+    options: { moveCursor?: boolean; after?: () => void } = {},
+  ) {
     if (fileIndex === undefined) return
-    selectFile(fileIndex)
+    selectFile(fileIndex, options.moveCursor ?? true)
     renderer.requestAnimationFrame(() => {
       const node = patchNodes.get(fileIndex)
       if (node && scroll) {
         navigating = true
         try {
-          scroll.scrollTo(Math.max(0, node.y - scroll.content.y - 1))
+          scroll.scrollTo(Math.max(0, node.y - scroll.content.y - 1 + offset))
         } finally {
           navigating = false
         }
       }
+      options.after?.()
     })
   }
 
@@ -556,10 +572,33 @@ export function DiffViewer(props: {
 
   function toggleSingle() {
     const next = !single()
-    if (next) setSelectedFile(activeFileIndex() ?? 0)
+    // Capture the current file, its viewport offset and the Vim cursor before
+    // the visible list changes; the scroll signal is not reliable mid-reflow.
+    const fileIndex = activeFileIndex() ?? 0
+    const cursor = keymap() === "vim" ? vimApi?.cursorLocation() : undefined
+    const entered = next ? { fileIndex, offset: fileScrollOffset(fileIndex) } : singleRestore
+    // Leaving restores the view from before entering unless the single view
+    // was scrolled in the meantime.
+    const offset = !next && entered?.fileIndex === fileIndex
+      && entered.enteredScrollTop === scroll?.scrollTop
+      ? entered.offset
+      : fileScrollOffset(fileIndex)
+    if (next) {
+      singleRestore = entered
+      setSelectedFile(fileIndex)
+    } else {
+      singleRestore = undefined
+    }
     setSingle(next)
     props.onPreferencesChange?.({ single: next })
-    renderer.requestAnimationFrame(() => scrollToFile(activeFileIndex()))
+    // Wait for the reflowed file list to be laid out before restoring the view.
+    renderer.requestAnimationFrame(() => scrollToFile(fileIndex, offset, {
+      moveCursor: false,
+      after: () => {
+        if (cursor !== undefined) vimApi?.restoreCursor(cursor)
+        if (next && entered !== undefined) entered.enteredScrollTop = scroll?.scrollTop
+      },
+    }))
   }
 
   function markCurrentFile() {

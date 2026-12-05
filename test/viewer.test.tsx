@@ -125,6 +125,35 @@ test("keeps the file tree highlight in sync with diff scrolling", async () => {
   }
 })
 
+test("keeps the current file and viewport when toggling single-file mode", async () => {
+  const app = await testRender(() => (
+    <ThemeProvider mode="dark">
+      <DiffViewer provider={createPatchProvider(addedFile("a.txt", 40) + addedFile("b.txt", 40) + addedFile("c.txt", 40))}
+        onClose={() => {}} />
+    </ThemeProvider>
+  ), { width: 120, height: 24, kittyKeyboard: true })
+  try {
+    await settle(app)
+    const scroll = app.renderer.root.findDescendantById("diff-patches") as ScrollBoxRenderable
+    scroll.scrollTo(63)
+    await settle(app)
+    const before = scroll.scrollTop
+    expect(before).toBeGreaterThan(0)
+
+    app.mockInput.pressKey("s")
+    await settle(app)
+    expect(app.captureCharFrame()).toContain("b.txt 20")
+    expect(app.captureCharFrame()).not.toContain("c.txt 0")
+
+    app.mockInput.pressKey("s")
+    await settle(app)
+    expect(scroll.scrollTop).toBe(before)
+    expect(app.captureCharFrame()).toContain("b.txt 20")
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 test("anchors the viewport to the file when marking it reviewed", async () => {
   const app = await testRender(() => (
     <ThemeProvider mode="dark">

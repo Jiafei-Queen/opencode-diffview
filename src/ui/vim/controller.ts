@@ -59,6 +59,14 @@ export type VimStatus = {
   readonly searchTotal?: number
 }
 
+/** Cursor identity that survives a change in the visible file list. */
+export type VimCursorLocation = {
+  readonly fileIndex: number
+  readonly hunkIndex: number
+  readonly lineIndex: number
+  readonly column: number
+}
+
 export type VimActions = {
   readonly close: () => void
   readonly toggleDiff: () => void
@@ -94,10 +102,13 @@ export type VimController = {
   readonly prompt: Accessor<VimPrompt | undefined>
   readonly status: Accessor<VimStatus>
   readonly cursorFileIndex: Accessor<number | undefined>
+  /** Current cursor identity, used to restore it after the file list changes. */
+  readonly cursorLocation: Accessor<VimCursorLocation | undefined>
   /** Structured VISUAL range, intended for the future comment action. */
   readonly selection: Accessor<VimSelection | undefined>
   readonly moveCursorToScreen: (x: number, y: number) => boolean
   readonly moveCursorToFile: (fileIndex: number) => boolean
+  readonly restoreCursor: (location: VimCursorLocation) => boolean
   readonly setPromptValue: (value: string) => void
   readonly submitPrompt: () => void
   readonly cancelPrompt: () => void
@@ -154,6 +165,17 @@ export function createVimController(options: VimControllerOptions): VimControlle
   )))
 
   const cursorFileIndex = createMemo(() => document().lines[cursor().line]?.fileIndex)
+
+  const cursorLocation = createMemo((): VimCursorLocation | undefined => {
+    const line = document().lines[cursor().line]
+    if (!line) return
+    return {
+      fileIndex: line.fileIndex,
+      hunkIndex: line.hunkIndex,
+      lineIndex: line.lineIndex,
+      column: cursor().column,
+    }
+  })
 
   const visualRange = createMemo(() => {
     const start = anchor()
@@ -700,6 +722,24 @@ export function createVimController(options: VimControllerOptions): VimControlle
     return true
   }
 
+  function restoreCursor(location: VimCursorLocation) {
+    if (!enabled || suspended || prompt()) return false
+    const line = document().lines.findIndex((value) =>
+      value.fileIndex === location.fileIndex
+      && value.hunkIndex === location.hunkIndex
+      && value.lineIndex === location.lineIndex,
+    )
+    if (line === -1) return false
+    resetVisual()
+    setCursor({
+      line,
+      column: clampColumn(document().lines[line]?.text ?? "", location.column),
+    })
+    clearSelection(renderContext)
+    revealAndPaint()
+    return true
+  }
+
   function resetVisual() {
     if (mode() !== "visual" && mode() !== "visual-line") return
     setAnchor(undefined)
@@ -1002,9 +1042,11 @@ export function createVimController(options: VimControllerOptions): VimControlle
     prompt,
     status,
     cursorFileIndex,
+    cursorLocation,
     selection,
     moveCursorToScreen,
     moveCursorToFile,
+    restoreCursor,
     setPromptValue,
     submitPrompt,
     cancelPrompt,

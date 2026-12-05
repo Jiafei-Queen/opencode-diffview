@@ -199,6 +199,40 @@ test("keeps convenience keys and migrates conflicting file navigation", async ()
   }
 })
 
+test("keeps the cursor and viewport when toggling single-file mode", async () => {
+  const changes: ViewerPreferences[] = []
+  const patch = addedFile("a.txt", 40) + addedFile("b.txt", 40) + addedFile("c.txt", 40)
+  const app = await testRender(() => (
+    <ThemeProvider mode="dark">
+      <DiffViewer provider={createPatchProvider(patch)}
+        preferences={{ keymap: "vim" }} onPreferencesChange={(value) => changes.push(value)}
+        onClose={() => {}} />
+    </ThemeProvider>
+  ), { width: 120, height: 25, kittyKeyboard: true })
+  try {
+    await settle(app)
+    app.mockInput.pressKey("}")
+    app.mockInput.pressKey("j")
+    app.mockInput.pressKey("j")
+    await settle(app)
+    expect(statusLine(app)).toContain("b.txt:3")
+    const scroll = app.renderer.root.findDescendantById("diff-patches") as ScrollBoxRenderable
+    const before = scroll.scrollTop
+
+    app.mockInput.pressKey("s")
+    await settle(app)
+    expect(statusLine(app)).toContain("b.txt:3")
+    expect(app.captureCharFrame()).not.toContain("c.txt 0")
+
+    app.mockInput.pressKey("s")
+    await settle(app)
+    expect(statusLine(app)).toContain("b.txt:3")
+    expect(scroll.scrollTop).toBe(before)
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 test("positions the cursor on the code cell and keeps its logical line when scrolling", async () => {
   const changes: ViewerPreferences[] = []
   const app = await testRender(() => (
