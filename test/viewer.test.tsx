@@ -143,12 +143,14 @@ test("keeps the current file and viewport when toggling single-file mode", async
     app.mockInput.pressKey("s")
     await settle(app)
     expect(app.captureCharFrame()).toContain("b.txt 20")
+    expect(app.captureCharFrame()).toContain("Single")
     expect(app.captureCharFrame()).not.toContain("c.txt 0")
 
     app.mockInput.pressKey("s")
     await settle(app)
     expect(scroll.scrollTop).toBe(before)
     expect(app.captureCharFrame()).toContain("b.txt 20")
+    expect(app.captureCharFrame()).not.toContain("Single")
   } finally {
     app.renderer.destroy()
   }

@@ -924,8 +924,9 @@ export function DiffViewer(props: {
   }
 
   function footerLabel() {
-    if (keymap() !== "vim") return notice() || themeControls.label()
-    return [vimStatusText(vim.status()), notice() || themeControls.label()].filter(Boolean).join("  ")
+    const singleLabel = single() ? "Single" : ""
+    if (keymap() !== "vim") return [singleLabel, notice() || themeControls.label()].filter(Boolean).join("  ")
+    return [vimStatusText(vim.status()), singleLabel, notice() || themeControls.label()].filter(Boolean).join("  ")
   }
 
   function helpRows(): [string, string][] {
