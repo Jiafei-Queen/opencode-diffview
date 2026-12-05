@@ -18,6 +18,7 @@ import {
   onCleanup,
   Show,
   Switch,
+  untrack,
 } from "solid-js"
 import {
   SOURCE_LABELS,
@@ -29,6 +30,9 @@ import {
 } from "../model"
 import { defaultSnapshotName, formatBytes, formatTimestamp } from "../util/format"
 import { filetype } from "../util/filetype"
+import type { Keymap } from "./keymap"
+import { createVimController, type VimController } from "./vim/controller"
+import { VimPromptBar, vimStatusText } from "./vim/view"
 import {
   allExpandedFileTreeDirectories,
   buildFileTree,
@@ -64,6 +68,7 @@ type DialogState =
   | { type: "delete"; id: string; name: string }
 
 export type ViewerPreferences = {
+  readonly keymap?: Keymap
   readonly tree?: boolean
   readonly single?: boolean
   readonly view?: "auto" | "split" | "unified"
@@ -118,6 +123,8 @@ export function DiffViewer(props: {
     onCleanup(() => controller.abort())
     return activeProvider().branches?.(search, controller.signal) ?? []
   })
+  const [keymap, setKeymap] = createSignal<Keymap>(props.preferences?.keymap ?? "opencode")
+  let vimApi: VimController | undefined
   const [treeEnabled, setTreeEnabled] = createSignal(props.preferences?.tree ?? true)
   const [single, setSingle] = createSignal(props.preferences?.single ?? false)
   const [lineStep] = createSignal(scrollLines(props.preferences?.scrollLines))
@@ -134,6 +141,7 @@ export function DiffViewer(props: {
   const [savedLoading, setSavedLoading] = createSignal(false)
   const [notice, setNotice] = createSignal("")
   let restoreGeneration: number | undefined = props.snapshot === undefined ? undefined : 0
+  let patchMouseDown: { x: number; y: number } | undefined
   let savedSignature: string | undefined
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
   const fileTree = createMemo(() => buildFileTree(files()))
@@ -225,6 +233,14 @@ export function DiffViewer(props: {
     }) ?? fileIndexes()[0]
   }
 
+  function activeFileIndex(): number | undefined {
+    if (keymap() === "vim") {
+      const fromCursor = vimApi?.cursorFileIndex()
+      if (fromCursor !== undefined) return fromCursor
+    }
+    return currentFileIndex()
+  }
+
   // Selection is independent of scrolling: clicking a file in the patch pane
   // selects it even when it cannot reach the viewport top. Scrolling drops the
   // selection so the file at the viewport top becomes current again.
@@ -242,6 +258,9 @@ export function DiffViewer(props: {
         }
         return next ?? current
       })
+    }
+    if (keymap() === "vim") {
+      renderer.requestAnimationFrame(() => vimApi?.moveCursorToFile(fileIndex))
     }
   }
 
@@ -335,7 +354,7 @@ export function DiffViewer(props: {
     noticeTimer = setTimeout(() => setNotice(""), 4000)
   }
 
-  function openSaveDialog() {
+  function openSaveDialog(name?: string) {
     const port = props.snapshots
     if (!port) return
     if (port.writable === false) {
@@ -343,7 +362,7 @@ export function DiffViewer(props: {
       return
     }
     const saved = currentSaved()
-    setSnapshotName(saved?.name ?? defaultSnapshotName(props.workspace ?? "", sourceLabel()))
+    setSnapshotName(name ?? saved?.name ?? defaultSnapshotName(props.workspace ?? "", sourceLabel()))
     setSaveError(undefined)
     setDialogIndex(0)
     setQuery("")
@@ -486,15 +505,22 @@ export function DiffViewer(props: {
     return [mode(), base() ?? "", detail() ?? ""].join("\u0000")
   }
 
+  function selectSource(value: DiffMode) {
+    setMode(value)
+    closeDialog()
+  }
+
+  function selectBase(value: string) {
+    setBase(value)
+    closeDialog()
+  }
+
   function sourceOptions() {
     return [
       ...activeProvider().modes.map((value) => ({
         title: SOURCE_LABELS[value].label,
         description: SOURCE_LABELS[value].description,
-        select: () => {
-          setMode(value)
-          setDialog(undefined)
-        },
+        select: () => selectSource(value),
       })),
       ...(activeProvider().branches ? [{
         title: "Base",
@@ -507,6 +533,116 @@ export function DiffViewer(props: {
   function closeDialog() {
     setDialog(undefined)
   }
+
+  function toggleDiff() {
+    if (!splitAvailable()) {
+      showNotice("Split view is unavailable at this width.")
+      return
+    }
+    const next = view() === "split" ? "unified" : "split"
+    setViewOverride(next)
+    props.onPreferencesChange?.({ view: next })
+  }
+
+  function toggleTree() {
+    if (compact()) {
+      showNotice("The file tree is hidden at this width.")
+      return
+    }
+    const next = !treeEnabled()
+    setTreeEnabled(next)
+    props.onPreferencesChange?.({ tree: next })
+  }
+
+  function toggleSingle() {
+    const next = !single()
+    if (next) setSelectedFile(activeFileIndex() ?? 0)
+    setSingle(next)
+    props.onPreferencesChange?.({ single: next })
+    renderer.requestAnimationFrame(() => scrollToFile(activeFileIndex()))
+  }
+
+  function markCurrentFile() {
+    const current = activeFileIndex()
+    if (current !== undefined) {
+      toggleReviewed(current, keymap() === "vim" ? false : selectedFile() === undefined)
+    }
+  }
+
+  function openSourceDialog() {
+    if (activeProvider().modes.length <= 1) {
+      showNotice("Only one diff source is available.")
+      return
+    }
+    openDialog({ type: "source" })
+  }
+
+  function openBaseDialog() {
+    if (!activeProvider().branches) {
+      showNotice("Base branches are unavailable.")
+      return
+    }
+    openDialog({ type: "base" })
+  }
+
+  function openHelp() {
+    openDialog({ type: "help" })
+  }
+
+  function changeKeymap(value: Keymap) {
+    setKeymap(value)
+    props.onPreferencesChange?.({ keymap: value })
+  }
+
+  const vim = createVimController({
+    renderer,
+    scroll: () => scroll,
+    patches: patchDiffs,
+    view,
+    files: visibleFiles,
+    reviewed,
+    sourceModes: () => activeProvider().modes,
+    actions: {
+      close: props.onClose,
+      toggleDiff,
+      toggleTree,
+      toggleSingle,
+      openSource: openSourceDialog,
+      setSource: selectSource,
+      openBase: openBaseDialog,
+      setBase: selectBase,
+      openSave: openSaveDialog,
+      openSaved: openSavedReviews,
+      openHelp,
+      cycleTheme: (step) => themeControls.cycleTheme(step),
+      setTheme: (name) => themeControls.setTheme(name),
+      markReviewed: markCurrentFile,
+      setKeymap: changeKeymap,
+      notice: showNotice,
+    },
+  })
+  vimApi = vim
+
+  createEffect(() => {
+    if (keymap() === "vim") untrack(() => vim.activate())
+    else untrack(() => vim.deactivate())
+  })
+
+  createEffect(() => {
+    if (dialog()) untrack(() => vim.suspend())
+    else untrack(() => vim.resume())
+  })
+
+  createEffect(() => {
+    dimensions()
+    view()
+    untrack(() => vim.refresh())
+  })
+
+  createEffect(() => {
+    scrollTop()
+    untrack(() => vim.repaint())
+  })
 
   useKeyboard((event) => {
     const currentDialog = dialog()
@@ -609,6 +745,16 @@ export function DiffViewer(props: {
       if (currentDialog.type === "base") return
       if (currentDialog.type === "source" || currentDialog.type === "menu") return
     }
+    if (keymap() === "vim") {
+      if (event.name === "c" && event.ctrl) {
+        event.preventDefault()
+        props.onClose()
+        return
+      }
+      const result = vim.handleKey(event)
+      if (result === "handled") event.preventDefault()
+      return
+    }
     if (event.name === "s" && (event.ctrl || event.shift)) {
       event.preventDefault()
       openSaveDialog()
@@ -700,41 +846,32 @@ export function DiffViewer(props: {
     }
     if (event.name === "b" && !compact()) {
       event.preventDefault()
-      const next = !treeEnabled()
-      setTreeEnabled(next)
-      props.onPreferencesChange?.({ tree: next })
+      toggleTree()
       return
     }
     if (event.name === "s") {
       event.preventDefault()
-      const next = !single()
-      if (next) setSelectedFile(currentFileIndex() ?? 0)
-      setSingle(next)
-      props.onPreferencesChange?.({ single: next })
-      renderer.requestAnimationFrame(() => scrollToFile(currentFileIndex()))
+      toggleSingle()
       return
     }
     if (event.name === "d" && activeProvider().modes.length > 1) {
       event.preventDefault()
-      openDialog({ type: "source" })
+      openSourceDialog()
       return
     }
     if (event.name === "v" && splitAvailable()) {
       event.preventDefault()
-      const next = view() === "split" ? "unified" : "split"
-      setViewOverride(next)
-      props.onPreferencesChange?.({ view: next })
+      toggleDiff()
       return
     }
     if (event.name === "m") {
       event.preventDefault()
-      const current = currentFileIndex()
-      if (current !== undefined) toggleReviewed(current, selectedFile() === undefined)
+      markCurrentFile()
       return
     }
     if (event.name === "?" || event.name === "/" && event.shift) {
       event.preventDefault()
-      openDialog({ type: "help" })
+      openHelp()
     }
   })
 
@@ -743,13 +880,40 @@ export function DiffViewer(props: {
       onMouseUp={(event) => {
         if (event.button !== MouseButton.LEFT) return
         event.stopPropagation()
-        openDialog({ type: "help" })
-      }}>? help</text>
+        openHelp()
+      }}>{keymap() === "vim" ? ":help" : "? help"}</text>
+  }
+
+  function footerLabel() {
+    if (keymap() !== "vim") return notice() || themeControls.label()
+    return [vimStatusText(vim.status()), notice() || themeControls.label()].filter(Boolean).join("  ")
+  }
+
+  function helpRows(): [string, string][] {
+    if (keymap() === "vim") return [
+      ["h/j/k/l, arrows", "Move cursor"], ["0/^/$", "Line start/end"],
+      ["gg/G, Home/End", "Start/end"], ["ctrl+d/u, ctrl+f/b", "Half/full page"],
+      ["[/] · }/{", "Previous/next hunk · file"], ["v / V", "Visual character / line"],
+      ["y / yy", "Copy selection / line"], ["/ · ?", "Search forward / backward"],
+      ["n / N", "Next / previous match"], [":", "Command mode"],
+      [":diff", "Split/unified"], ["b/s/d", "Tree/single/source"],
+      ["t/T · m · r", "Theme · mark · saved reviews"], ["ctrl+s / S", "Save review"],
+      ["q / :q", "Close"], ["Esc", "Cancel pending or VISUAL"], [":help", "This help"],
+      ["click", "Select file (diff) · mark (header)"],
+    ]
+    return [
+      ["j/k, ↓/↑", "Scroll"], ["PgUp/PgDn, ctrl+b/f", "Page"], ["ctrl+u/d", "Half page"],
+      ["gg/G, Home/End", "Start/end"], ["[/]", "Previous/next hunk"], ["n/p", "Previous/next file"],
+      ["b", "Toggle file tree"], ["s", "Single file"], ["v", "Split/unified"], ["d", "Diff source"],
+      ["m", "Mark reviewed"], ["ctrl+s / S", "Save review"], ["r", "Saved reviews"],
+      ["t / T", "Next/previous theme"], ["q/Esc", "Close"],
+      ["click", "Select file (diff) · mark (header)"],
+    ]
   }
 
   const footer = (
     <box flexDirection="row" gap={1} width="100%">
-      <text fg={theme.text.muted} wrapMode="none" truncate flexGrow={1}>{notice() || themeControls.label()}</text>
+      <text fg={theme.text.muted} wrapMode="none" truncate flexGrow={1}>{footerLabel()}</text>
       <Help />
     </box>
   )
@@ -777,11 +941,11 @@ export function DiffViewer(props: {
             <box flexDirection="row" flexGrow={1} minHeight={0}>
               <Show when={showTree()}>
                 <DiffViewerFileTree files={files()} loading={diff.loading} error={diff.error} width={treeWidth()}
-                  selectedFileIndex={currentFileIndex()} reviewedFileNames={reviewed()}
+                  selectedFileIndex={activeFileIndex()} reviewedFileNames={reviewed()}
                   expandedNodes={expandedNodes()} onRowClick={clickRow} onFileContextMenu={openFileMenu}
                   source={sourceLabel()} sourceDetail={detail()}
                   onSwitchSource={activeProvider().modes.length > 1 ? () => openDialog({ type: "source" }) : undefined}
-                  footer={footer} />
+                  footer={keymap() === "vim" ? undefined : footer} />
               </Show>
               <box flexGrow={1} minWidth={0} minHeight={0}>
                 <box height={1} flexShrink={0} marginLeft={inset()} marginRight={inset()}
@@ -803,7 +967,7 @@ export function DiffViewer(props: {
                     const [hovered, setHovered] = createSignal(false)
                     const [markHovered, setMarkHovered] = createSignal(false)
                     const background = () => isReviewed() ? theme.background.raised.high : theme.diff.background.context
-                    const selected = () => currentFileIndex() === entry.fileIndex
+                    const selected = () => activeFileIndex() === entry.fileIndex
                     // Selection and hover are low-alpha tints over the header's
                     // own surface: theme focused/accent colors can be very bright.
                     const headerBackground = () => selected()
@@ -817,9 +981,21 @@ export function DiffViewer(props: {
                         patchNodes.set(entry.fileIndex, node)
                         onCleanup(() => patchNodes.delete(entry.fileIndex))
                       }} onMouseOver={() => setHovered(true)} onMouseOut={() => setHovered(false)}
+                        onMouseDown={(event) => {
+                          if (event.button === MouseButton.LEFT) patchMouseDown = { x: event.x, y: event.y }
+                        }}
                         onMouseUp={(event) => {
                           if (event.button !== MouseButton.LEFT) return
                           event.stopPropagation()
+                          const start = patchMouseDown
+                          patchMouseDown = undefined
+                          const dragged = start
+                            ? Math.abs(event.x - start.x) > 1 || Math.abs(event.y - start.y) > 1
+                            : event.isDragging === true
+                          if (keymap() === "vim") {
+                            if (dragged) return
+                            if (vimApi?.moveCursorToScreen(event.x, event.y)) return
+                          }
                           selectFile(entry.fileIndex)
                         }}>
                         <Show when={index() > 0}><box height={1} backgroundColor={theme.background.base} /></Show>
@@ -895,7 +1071,16 @@ export function DiffViewer(props: {
           </Match>
         </Switch>
       </box>
-      <Show when={compact() || !showTree()}>
+      <Show when={keymap() === "vim"}>
+        <box height={1} flexShrink={0} flexDirection="row" gap={1} paddingLeft={2} paddingRight={1}>
+          <text fg={theme.text.muted} flexGrow={1} wrapMode="none" truncate>{footerLabel()}</text>
+          <Help />
+        </box>
+      </Show>
+      <Show when={vim.prompt()}>{(prompt) =>
+        <VimPromptBar prompt={prompt()} onChange={vim.setPromptValue} />
+      }</Show>
+      <Show when={keymap() !== "vim" && (compact() || !showTree())}>
         <box height={1} flexShrink={0} flexDirection="row" gap={1} paddingLeft={2} paddingRight={1}>
           <text fg={theme.text.muted} flexGrow={1} wrapMode="none" truncate>
             {`q close · ${themeControls.label()}`}
@@ -930,15 +1115,9 @@ export function DiffViewer(props: {
           </DialogFrame>
         </Show>
         <Show when={state().type === "help"}>
-          <DialogFrame title="Diff shortcuts" width={68} gap={0}>
-            <For each={[
-              ["j/k, ↓/↑", "Scroll"], ["PgUp/PgDn, ctrl+b/f", "Page"], ["ctrl+u/d", "Half page"],
-              ["gg/G, Home/End", "Start/end"], ["[/]", "Previous/next hunk"], ["n/p", "Previous/next file"],
-              ["b", "Toggle file tree"], ["s", "Single file"], ["v", "Split/unified"], ["d", "Diff source"],
-              ["m", "Mark reviewed"], ["ctrl+s / S", "Save review"], ["r", "Saved reviews"],
-              ["t / T", "Next/previous theme"], ["q/Esc", "Close"],
-              ["click", "Select file (diff) · mark (header)"],
-            ]}>{([key, label]) => <box flexDirection="row"><text width={24} fg={theme.text.base}>{key}</text>
+          <DialogFrame title={keymap() === "vim" ? "Vim shortcuts" : "Diff shortcuts"}
+            width={keymap() === "vim" ? 76 : 68} gap={0}>
+            <For each={helpRows()}>{([key, label]) => <box flexDirection="row"><text width={24} fg={theme.text.base}>{key}</text>
               <text fg={theme.text.muted}>{label}</text></box>}</For>
           </DialogFrame>
         </Show>

@@ -28,9 +28,33 @@ keyboard input after consuming the patch.
 ## Viewer boundary
 
 The upstream plugin context is intentionally absent. `DiffViewer` owns local
-signals for source, base, selection, reviewed files, layout, and dialogs. It uses
-OpenTUI keyboard handling directly. There is no router, panel host, plugin
-registry, background service, updater, or persistent OpenCode configuration.
+signals for source, base, selection, reviewed files, layout, keymap, and dialogs.
+It uses OpenTUI keyboard handling directly. There is no router, panel host,
+plugin registry, background service, updater, or persistent OpenCode
+configuration.
+
+`src/ui/keymap.ts` defines the `opencode` and `vim` keymaps. The OpenCode handler
+stays in `DiffViewer`; Vim mode is routed to `src/ui/vim/controller.ts`. The
+controller has no JSX and is split into a pure state/command parser, a logical
+document/search model, and a render adapter:
+
+- `state.ts` parses mode keys and `:` commands.
+- `document.ts` builds searchable diff lines from `DiffFile.patch`, maps unified
+  and split rows, and owns structured VISUAL ranges.
+- `render.ts` maps logical lines to `CodeRenderable` coordinates through the
+  renderable's `lineInfo` (including wrapped lines and the two-cell tab
+  indicator), maps clicks back to diff lines/columns, positions the terminal
+  cursor, and drives OpenTUI text selection.
+- `view.tsx` renders the status line and the `:` / `/` input.
+
+Dialogs keep priority over both keymaps. Vim mode suspends its cursor and
+selection while a dialog is open. `v` is migrated to VISUAL and layout moves to
+`:diff`; file navigation moves from `n`/`p` to `}`/`{` because `n`/`N` are search
+matches. VISUAL ranges are clamped to the file where the selection started, and
+scrolling clamps the cursor to the visible diff lines. The file tree highlight,
+`m`, and `:mark` use the cursor's file rather than the viewport top. Clicking diff
+text moves the cursor; clicking a header or tree row moves to that file.
+Convenience keys such as `b`, `s`, `d`, `t`/`T`, `m` and `r` remain.
 
 The file tree highlights the file at the top of the patch viewport. Clicking a
 file in the patch pane selects it without scrolling, so `m` can mark a short
@@ -83,13 +107,13 @@ previous-revision preview.
 ## Configuration
 
 `src/config/settings.ts` owns the settings schema, per-field validation, and CLI
-override merging. `src/config/paths.ts` resolves the XDG config and state
-directories. Interactive viewer changes flow through `onPreferencesChange` and
-the theme provider's `onChange` callback to a serialized writer in
-`src/index.ts`; command-line overrides never reach that writer. `--no-save`
-disables the writer and wraps the snapshot port in a read-only adapter.
-`src/config/io.ts` provides the shared atomic JSON read/write helpers used by
-both settings and saved reviews.
+override merging, including the `keymap` field. `src/config/paths.ts` resolves
+the XDG config and state directories. Interactive viewer changes flow through
+`onPreferencesChange` and the theme provider's `onChange` callback to a
+serialized writer in `src/index.ts`; command-line overrides never reach that
+writer. `--no-save` disables the writer and wraps the snapshot port in a
+read-only adapter. `src/config/io.ts` provides the shared atomic JSON read/write
+helpers used by both settings and saved reviews.
 
 ## Lifecycle
 
@@ -120,6 +144,10 @@ Bun's event loop alive even after `destroy()`.
 - `test/viewer-snapshot.test.tsx`: saving, listing, opening, deleting, and
   progress recording in the viewer
 - `test/viewer-source.test.tsx`: source/base keyboard workflows
+- `test/vim-document.test.ts`, `test/vim-state.test.ts`: Vim document rows,
+  search/smartcase, selection text, commands, and hunk/file navigation
+- `test/viewer-vim.test.tsx`: Vim modes, visual selection, search, conflict keys,
+  status line, and keymap switching
 - `test/themes.test.ts`: theme resolution, mode fallback, labels, and cycling
 - `test/theme-switch.test.tsx`: real frames, syntax replacement, footer labels,
   reviewed-state retention, and base-search input isolation

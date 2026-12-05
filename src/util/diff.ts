@@ -4,6 +4,27 @@ export interface PatchHunk {
   readonly rows?: number
 }
 
+export interface PatchHunkBody {
+  readonly header: string
+  readonly lines: readonly string[]
+}
+
+/** Split a patch into hunk headers and their raw body lines. */
+export function parsePatchHunkBodies(patch: string): PatchHunkBody[] {
+  const starts = [...patch.matchAll(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@.*$/gm)]
+  return starts.map((match, index) => {
+    const start = match.index
+    const end = starts[index + 1]?.index ?? patch.length
+    const block = patch.slice(start, end)
+    const headerEnd = block.indexOf("\n")
+    const body = (headerEnd === -1 ? "" : block.slice(headerEnd + 1)).replace(/\n$/, "")
+    return {
+      header: match[0],
+      lines: body.length === 0 ? [] : body.split("\n"),
+    }
+  })
+}
+
 export interface AddedPatchChunk {
   readonly patch: string
   readonly lines: readonly string[]

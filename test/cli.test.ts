@@ -8,13 +8,14 @@ test("parses Git display options", () => {
   })
 })
 
-test("selects a color theme and mode", () => {
-  expect(parseArguments(["--theme", "tokyonight", "--mode", "light"])).toMatchObject({
-    type: "run", overrides: { theme: "tokyonight", mode: "light" },
+test("selects a color theme, mode and keymap", () => {
+  expect(parseArguments(["--theme", "tokyonight", "--mode", "light", "--keymap", "vim"])).toMatchObject({
+    type: "run", overrides: { theme: "tokyonight", mode: "light", keymap: "vim" },
   })
   expect(parseArguments(["--list-themes"])).toEqual({ type: "themes" })
   expect(() => parseArguments(["--theme", "missing"])).toThrow("Unknown theme")
   expect(() => parseArguments(["--mode", "dim"])).toThrow("--mode")
+  expect(() => parseArguments(["--keymap", "emacs"])).toThrow("--keymap")
 })
 
 test("parses scroll speed options", () => {

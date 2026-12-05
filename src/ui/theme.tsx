@@ -30,6 +30,7 @@ type ThemeContextValue = {
   readonly name: Accessor<string>
   readonly label: Accessor<string>
   readonly cycleTheme: (step: number) => void
+  readonly setTheme: (name: string) => boolean
 }
 
 const ThemeContext = createContext<ThemeContextValue>()
@@ -57,6 +58,12 @@ export function ThemeProvider(props: ParentProps<{ mode: ThemeMode; theme?: stri
       const next = nextTheme(name(), step)
       setName(next)
       props.onChange?.(next)
+    },
+    setTheme: (value) => {
+      if (!hasTheme(value)) return false
+      setName(value)
+      props.onChange?.(value)
+      return true
     },
   }
 

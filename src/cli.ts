@@ -1,5 +1,6 @@
 import type { DiffSource } from "./model"
 import type { SettingsOverrides, ViewMode } from "./config/settings"
+import type { Keymap } from "./ui/keymap"
 import {
   SCROLL_LINES_MAX,
   SCROLL_LINES_MIN,
@@ -31,6 +32,7 @@ export function parseArguments(argv: readonly string[]): CliArguments {
   let patch: string | undefined
   let theme: string | undefined
   let mode: ThemeMode | undefined
+  let keymap: Keymap | undefined
   let view: ViewMode | undefined
   let tree: boolean | undefined
   let single: boolean | undefined
@@ -99,6 +101,7 @@ export function parseArguments(argv: readonly string[]): CliArguments {
       if (!hasTheme(name)) throw new Error(`Unknown theme: ${name}. Use --list-themes.`)
       theme = name
     } else if (flag === "--mode") mode = parseChoice(flag, value(), ["dark", "light"])
+    else if (flag === "--keymap") keymap = parseChoice(flag, value(), ["opencode", "vim"])
     else if (flag === "--view") view = parseChoice(flag, value(), ["auto", "split", "unified"])
     else if (flag === "--scroll-lines") scrollLines = parseNumber(flag, value(), SCROLL_LINES_MIN, SCROLL_LINES_MAX, true)
     else if (flag === "--scroll-wheel") scrollWheel = parseNumber(flag, value(), SCROLL_WHEEL_MIN, SCROLL_WHEEL_MAX)
@@ -127,6 +130,7 @@ export function parseArguments(argv: readonly string[]): CliArguments {
     overrides: {
       ...(theme === undefined ? {} : { theme }),
       ...(mode === undefined ? {} : { mode }),
+      ...(keymap === undefined ? {} : { keymap }),
       ...(view === undefined ? {} : { view }),
       ...(tree === undefined ? {} : { tree }),
       ...(single === undefined ? {} : { single }),
@@ -175,9 +179,10 @@ Saved reviews:
 Display:
   --theme <name>             Color theme (default: config or opencode2)
   --mode <mode>              dark or light (default: config or dark)
+  --keymap <map>             opencode or vim (default: config or opencode)
   --list-themes              List available color themes
   --view <mode>              auto, split, or unified (default: config or auto)
-  --scroll-lines <n>         Lines per j/k or arrow key (1-20, default: 1)
+  --scroll-lines <n>         Lines per j/k in OpenCode keymap (1-20, default: 1)
   --scroll-wheel <n>         Mouse wheel speed multiplier (0.25-5, default: 1)
   --no-tree                  Hide the file tree
   --single                   Show one file at a time
@@ -188,11 +193,16 @@ Other:
   --no-save                  Do not write config or save reviews
 
 Config:
-  Settings are read from $XDG_CONFIG_HOME/ocdiff/config.json. Theme and layout
-  changes made in the viewer are written back to that file.
+  Settings are read from $XDG_CONFIG_HOME/ocdiff/config.json. Theme, layout and
+  keymap changes made in the viewer are written back to that file.
 
-Keys:
+Keys (OpenCode):
   j/k scroll  [/] hunks  n/p files  b tree  s single  v view
   d source  t/T theme  m reviewed  ctrl+s save  r saved  ? help
   q/Esc close
+
+Keys (Vim):
+  h/j/k/l cursor  0/^/$ line  gg/G start/end  [/] hunks  }/{ files
+  v/V visual  y copy  / ? search  n/N match  : command  :diff view
+  b/s/d/t/T/m/r keep their OpenCode actions  q close  Esc cancel
 `

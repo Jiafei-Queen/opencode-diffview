@@ -1,5 +1,6 @@
 import { readJsonFile, writeJsonFile } from "./io"
 import { settingsFile } from "./paths"
+import { isKeymap, type Keymap } from "../ui/keymap"
 import { scrollLines, scrollWheel } from "../ui/scroll"
 import { DEFAULT_THEME, hasTheme, type ThemeMode } from "../ui/themes"
 
@@ -16,6 +17,7 @@ export type Settings = {
   readonly version: number
   readonly theme: string
   readonly mode: ThemeMode
+  readonly keymap: Keymap
   readonly view: ViewMode
   readonly tree: boolean
   readonly single: boolean
@@ -25,6 +27,7 @@ export type Settings = {
 export type SettingsOverrides = {
   readonly theme?: string
   readonly mode?: ThemeMode
+  readonly keymap?: Keymap
   readonly view?: ViewMode
   readonly tree?: boolean
   readonly single?: boolean
@@ -35,6 +38,7 @@ export type SettingsOverrides = {
 export type SettingsChange = {
   readonly theme?: string
   readonly mode?: ThemeMode
+  readonly keymap?: Keymap
   readonly view?: ViewMode
   readonly tree?: boolean
   readonly single?: boolean
@@ -45,6 +49,7 @@ export const DEFAULT_SETTINGS: Settings = {
   version: SETTINGS_VERSION,
   theme: DEFAULT_THEME,
   mode: "dark",
+  keymap: "opencode",
   view: "auto",
   tree: true,
   single: false,
@@ -75,6 +80,7 @@ export function parseSettings(value: unknown): Settings {
     version: SETTINGS_VERSION,
     theme: typeof input.theme === "string" && hasTheme(input.theme) ? input.theme : DEFAULT_SETTINGS.theme,
     mode: input.mode === "light" || input.mode === "dark" ? input.mode : DEFAULT_SETTINGS.mode,
+    keymap: isKeymap(input.keymap) ? input.keymap : DEFAULT_SETTINGS.keymap,
     view: input.view === "auto" || input.view === "split" || input.view === "unified"
       ? input.view
       : DEFAULT_SETTINGS.view,
@@ -92,6 +98,7 @@ export function applyOverrides(settings: Settings, overrides: SettingsOverrides)
     ...settings,
     ...(overrides.theme === undefined ? {} : { theme: overrides.theme }),
     ...(overrides.mode === undefined ? {} : { mode: overrides.mode }),
+    ...(overrides.keymap === undefined ? {} : { keymap: overrides.keymap }),
     ...(overrides.view === undefined ? {} : { view: overrides.view }),
     ...(overrides.tree === undefined ? {} : { tree: overrides.tree }),
     ...(overrides.single === undefined ? {} : { single: overrides.single }),
@@ -107,6 +114,7 @@ export function mergeSettings(settings: Settings, change: SettingsChange): Setti
     ...settings,
     ...(change.theme === undefined ? {} : { theme: change.theme }),
     ...(change.mode === undefined ? {} : { mode: change.mode }),
+    ...(change.keymap === undefined ? {} : { keymap: change.keymap }),
     ...(change.view === undefined ? {} : { view: change.view }),
     ...(change.tree === undefined ? {} : { tree: change.tree }),
     ...(change.single === undefined ? {} : { single: change.single }),

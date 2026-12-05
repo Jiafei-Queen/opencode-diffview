@@ -74,6 +74,7 @@ async function main() {
     opened: true,
   }
   const preferences: ViewerPreferences = {
+    keymap: settings.keymap,
     view: settings.view,
     tree: settings.tree,
     single: settings.single,
@@ -108,6 +109,7 @@ async function main() {
           ...(value.scrollWheel === undefined ? {} : { wheel: value.scrollWheel }),
         }
         persist({
+          ...(value.keymap === undefined ? {} : { keymap: value.keymap }),
           ...(value.tree === undefined ? {} : { tree: value.tree }),
           ...(value.single === undefined ? {} : { single: value.single }),
           ...(value.view === undefined ? {} : { view: value.view }),

@@ -30,6 +30,7 @@ test("falls back to defaults for missing or invalid values", () => {
   expect(parseSettings({
     theme: "missing",
     mode: "dim",
+    keymap: "emacs",
     view: "sideways",
     tree: "yes",
     single: 1,
@@ -45,6 +46,7 @@ test("keeps valid fields and clamps scroll speed", () => {
     version: 99,
     theme: "tokyonight",
     mode: "light",
+    keymap: "vim",
     view: "unified",
     tree: false,
     single: true,
@@ -53,6 +55,7 @@ test("keeps valid fields and clamps scroll speed", () => {
     version: 1,
     theme: "tokyonight",
     mode: "light",
+    keymap: "vim",
     view: "unified",
     tree: false,
     single: true,
@@ -61,15 +64,17 @@ test("keeps valid fields and clamps scroll speed", () => {
 })
 
 test("applies only explicit CLI overrides", () => {
-  const settings = applyOverrides(DEFAULT_SETTINGS, { theme: "aura", scrollWheel: 2 })
+  const settings = applyOverrides(DEFAULT_SETTINGS, { theme: "aura", keymap: "vim", scrollWheel: 2 })
   expect(settings.theme).toBe("aura")
+  expect(settings.keymap).toBe("vim")
   expect(settings.scroll).toEqual({ lines: 1, wheel: 2 })
   expect(settings.tree).toBe(DEFAULT_SETTINGS.tree)
   expect(applyOverrides(DEFAULT_SETTINGS, {})).toEqual(DEFAULT_SETTINGS)
 })
 
 test("merges interactive changes without dropping other fields", () => {
-  const settings = mergeSettings(DEFAULT_SETTINGS, { tree: false, scroll: { wheel: 3 } })
+  const settings = mergeSettings(DEFAULT_SETTINGS, { keymap: "vim", tree: false, scroll: { wheel: 3 } })
+  expect(settings.keymap).toBe("vim")
   expect(settings.tree).toBe(false)
   expect(settings.scroll).toEqual({ lines: 1, wheel: 3 })
   expect(settings.view).toBe("auto")

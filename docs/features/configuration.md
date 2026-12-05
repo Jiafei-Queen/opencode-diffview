@@ -13,6 +13,7 @@ $XDG_CONFIG_HOME/ocdiff/config.json      # otherwise
   "version": 1,
   "theme": "opencode2",
   "mode": "dark",
+  "keymap": "opencode",
   "view": "auto",
   "tree": true,
   "single": false,
@@ -26,6 +27,7 @@ $XDG_CONFIG_HOME/ocdiff/config.json      # otherwise
 | --- | --- | --- |
 | `theme` | any name from `--list-themes` | `opencode2` |
 | `mode` | `dark`, `light` | `dark` |
+| `keymap` | `opencode`, `vim` | `opencode` |
 | `view` | `auto`, `split`, `unified` | `auto` |
 | `tree` | boolean | `true` |
 | `single` | boolean | `false` |
@@ -43,10 +45,12 @@ range. `version` is informational and written on every save.
 3. Built-in defaults.
 
 Only interactive changes are written back: cycling themes with `t` / `T`,
-toggling the tree with `b`, single-file mode with `s`, and the layout with `v`.
-Command-line values such as `--theme`, `--mode`, `--view`, `--no-tree`,
-`--single`, `--scroll-lines`, and `--scroll-wheel` apply to the current run only.
-Scroll speed has no in-viewer control; set it in the file or with the flags.
+toggling the tree with `b`, single-file mode with `s`, the layout with `v`
+(OpenCode) or `:diff` (Vim), and switching keymaps with
+`:set keymap=opencode|vim`. Command-line values such as `--theme`, `--mode`,
+`--keymap`, `--view`, `--no-tree`, `--single`, `--scroll-lines`, and
+`--scroll-wheel` apply to the current run only. Scroll speed has no in-viewer
+control; set it in the file or with the flags.
 
 `source`, `base`, and the working directory are deliberately not persisted;
 silently reopening a different comparison would be surprising. `ocdiff` never
