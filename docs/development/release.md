@@ -31,6 +31,15 @@ written directly to `dist/`. Compiled binaries disable Bunfig, dotenv, tsconfig,
 and package-json autoloading so development preloads are not required on user
 machines.
 
+Linux builds pin OpenTUI's native libc choice at compile time. Otherwise Bun
+embeds both the glibc and musl `libopentui` libraries, which adds about 8 MiB to
+every Linux executable. A build on a musl host also uses the musl Bun target.
+After adding a Linux target, verify that only one library is embedded:
+
+```sh
+strings dist/linux-x64/ocdiff | grep -o 'libopentui-[^"]*\.so' | sort -u
+```
+
 Every release target should pass `--help`, `--version`, and a real renderer
 smoke test. Help alone does not validate native OpenTUI and Tree-sitter assets.
 On macOS, a local pseudo-TTY smoke test is:

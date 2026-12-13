@@ -23,7 +23,8 @@ const TARGETS = [
   { name: "windows-x64", os: "win32", cpu: "x64" },
 ] as const
 
-const host = `${process.platform === "win32" ? "windows" : process.platform}-${process.arch}`
+const hostSuffix = process.platform === "linux" && isMuslHost() ? "-musl" : ""
+const host = `${process.platform === "win32" ? "windows" : process.platform}-${process.arch}${hostSuffix}`
 const available: { name: string; os: string; cpu: string; libc?: string; binary: string }[] = []
 for (const target of TARGETS) {
   const executable = target.os === "win32" ? "ocdiff.exe" : "ocdiff"
@@ -134,4 +135,14 @@ function isMusl() {
   }
 }
 `
+}
+
+function isMuslHost() {
+  if (process.platform !== "linux") return false
+  try {
+    const report = process.report.getReport() as { header?: { glibcVersionRuntime?: string } }
+    return !report.header?.glibcVersionRuntime
+  } catch {
+    return false
+  }
 }
