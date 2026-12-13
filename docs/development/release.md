@@ -69,7 +69,29 @@ npm install /path/to/dist/npm/opencode-diffview-0.1.0.tgz /path/to/dist/npm/open
 ./node_modules/.bin/ocdiff --version
 ```
 
-Publish platform packages before the wrapper. Signing, notarization,
-checksums, and npm provenance remain release-infrastructure work; no packages
-are published by the local build scripts. Do not substitute a Node SEA build
-without also implementing OpenTUI native asset extraction.
+Publish platform packages before the wrapper. Notarization and npm provenance
+remain release-infrastructure work; no packages are published by the local build
+scripts. Do not substitute a Node SEA build without also implementing OpenTUI
+native asset extraction.
+
+## Tag releases
+
+Pushing a `v<version>` tag runs `.github/workflows/release.yml`:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The tag must match the version in `package.json`. The workflow:
+
+1. Builds every target on its matching OS.
+2. Ad-hoc signs the macOS binaries and verifies that each Linux binary embeds
+   only one `libopentui` library.
+3. Smoke tests the native host binary, runs the full check suite, and packs the
+   npm tarballs.
+4. Creates a GitHub Release with the standalone `ocdiff-<target>` binaries, the
+   npm tarballs, and `SHA256SUMS`.
+
+The workflow creates a GitHub Release only; publishing to npm stays manual.
+Re-running a failed workflow uploads the files again with `--clobber`.

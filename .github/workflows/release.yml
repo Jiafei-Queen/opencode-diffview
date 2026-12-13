@@ -1,0 +1,163 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check tag matches package version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          test "v$version" = "$GITHUB_REF_NAME" || {
+            echo "Tag $GITHUB_REF_NAME does not match package version v$version"
+            exit 1
+          }
+
+  build:
+    needs: verify
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            targets: darwin-arm64 darwin-x64
+          - os: ubuntu-latest
+            targets: linux-x64 linux-x64-musl linux-arm64 linux-arm64-musl
+          - os: windows-latest
+            targets: windows-x64 windows-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile --os="*" --cpu="*" --libc="*"
+      - name: Build targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in ${{ matrix.targets }}; do
+            bun run build -- --compile --target "$target"
+          done
+      - name: Sign macOS binaries
+        if: runner.os == 'macOS'
+        run: |
+          for target in darwin-arm64 darwin-x64; do
+            codesign --force --sign - "dist/$target/ocdiff"
+            codesign --verify "dist/$target/ocdiff"
+          done
+      - name: Verify Linux libc pinning
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in linux-x64 linux-x64-musl linux-arm64 linux-arm64-musl; do
+            count=$(strings "dist/$target/ocdiff" | grep -o 'libopentui-[^"]*\.so' | sort -u | wc -l)
+            if [ "$count" -ne 1 ]; then
+              echo "::error::$target embeds $count libopentui libraries"
+              exit 1
+            fi
+          done
+      - name: Smoke test macOS
+        if: runner.os == 'macOS'
+        run: |
+          case "$(uname -m)" in
+            arm64) target=darwin-arm64 ;;
+            *) target=darwin-x64 ;;
+          esac
+          ./dist/$target/ocdiff --version
+          ./dist/$target/ocdiff --help >/dev/null
+          (sleep 2; printf 'q') | script -q /dev/null ./dist/$target/ocdiff --patch test/fixture.diff --no-save >/dev/null
+      - name: Smoke test Linux
+        if: runner.os == 'Linux'
+        run: |
+          ./dist/linux-x64/ocdiff --version
+          ./dist/linux-x64/ocdiff --help >/dev/null
+          (sleep 2; printf 'q') | script -q -c "./dist/linux-x64/ocdiff --patch test/fixture.diff --no-save" /dev/null >/dev/null
+      - name: Smoke test Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          ./dist/windows-x64/ocdiff.exe --version
+          ./dist/windows-x64/ocdiff.exe --help >/dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries-${{ runner.os }}
+          path: dist/*-*/ocdiff*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: binaries-*
+      - name: Assemble binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          targets="darwin-arm64 darwin-x64 linux-arm64 linux-x64 linux-arm64-musl linux-x64-musl windows-arm64 windows-x64"
+          for artifact in artifacts/binaries-*; do
+            for dir in "$artifact"/*; do
+              [ -d "$dir" ] || continue
+              target=$(basename "$dir")
+              mkdir -p "dist/$target"
+              cp "$dir"/ocdiff* "dist/$target/"
+            done
+          done
+          for target in $targets; do
+            case "$target" in
+              windows-*) test -f "dist/$target/ocdiff.exe" ;;
+              *) test -f "dist/$target/ocdiff" ;;
+            esac
+          done
+          # pack.ts expects the host build at dist/ocdiff.
+          cp dist/linux-x64/ocdiff dist/ocdiff
+          chmod +x dist/ocdiff dist/*/ocdiff
+      - run: bun install --frozen-lockfile --os="*" --cpu="*" --libc="*"
+      - run: bun run check
+      - run: bun run pack
+      - name: Stage release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          targets="darwin-arm64 darwin-x64 linux-arm64 linux-x64 linux-arm64-musl linux-x64-musl windows-arm64 windows-x64"
+          mkdir -p dist/release
+          for target in $targets; do
+            case "$target" in
+              windows-*) cp "dist/$target/ocdiff.exe" "dist/release/ocdiff-$target.exe" ;;
+              *) cp "dist/$target/ocdiff" "dist/release/ocdiff-$target" ;;
+            esac
+          done
+          cp dist/npm/*.tgz dist/release/
+          (cd dist/release && sha256sum -- * > SHA256SUMS)
+          ls -lh dist/release
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/release/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/release/* \
+              --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+          fi
