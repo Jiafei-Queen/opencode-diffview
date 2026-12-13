@@ -30,6 +30,10 @@ export type VimCommand =
   | { readonly type: "mark" }
   | { readonly type: "save"; readonly name?: string }
   | { readonly type: "saved" }
+  | { readonly type: "comment" }
+  | { readonly type: "export"; readonly path?: string }
+  | { readonly type: "exportClipboard" }
+  | { readonly type: "exportStdout" }
   | { readonly type: "help" }
   | { readonly type: "set"; readonly option: string; readonly value?: string }
   | { readonly type: "noh" }
@@ -86,6 +90,14 @@ export function parseVimCommand(input: string): VimCommand {
       return argument === "" ? { type: "save" } : { type: "save", name: argument }
     case "saved":
       return { type: "saved" }
+    case "comment":
+      return { type: "comment" }
+    case "export":
+      return argument === "" ? { type: "export" } : { type: "export", path: argument }
+    case "export-clipboard":
+      return { type: "exportClipboard" }
+    case "export-stdout":
+      return { type: "exportStdout" }
     case "help":
     case "h":
       return { type: "help" }

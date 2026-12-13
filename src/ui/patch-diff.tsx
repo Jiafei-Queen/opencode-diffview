@@ -13,11 +13,25 @@ import {
 } from "@opentui/core"
 import type { JSX } from "@opentui/solid"
 import { useRenderer } from "@opentui/solid"
-import { batch, createMemo, createSignal, For, onCleanup, Show, splitProps } from "solid-js"
-import { splitAddedPatch, splitPatchHunks, type AddedPatchChunk } from "../util/diff"
+import { batch, createEffect, createMemo, createSignal, For, onCleanup, Show, splitProps } from "solid-js"
+import { patchRows, splitAddedPatch, splitHunkPatch, splitPatchHunks, type AddedPatchChunk } from "../util/diff"
 
 export interface PatchDiffRef {
   readonly hunks: () => readonly (DiffRenderable | BoxRenderable)[]
+}
+
+export type PatchCardPlacement = {
+  readonly hunkIndex: number
+  /** Content lines of the hunk rendered before the card. */
+  readonly contentBefore: number
+  readonly render: () => JSX.Element
+}
+
+export type PatchIndicators = {
+  readonly gutter: ColorInput
+  readonly content: ColorInput
+  /** Hunk index to rendered row indexes. */
+  readonly rows: ReadonlyMap<number, readonly number[]>
 }
 
 const VIRTUAL_MIN_LINES = 3000
@@ -30,13 +44,33 @@ type Props = Omit<JSX.IntrinsicElements["diff"], "diff" | "lineNumberBg" | "ref"
   ref?: (value: PatchDiffRef) => void
   scroll?: () => ScrollBoxRenderable | undefined
   gutterPadding?: number
+  card?: PatchCardPlacement
+  indicators?: PatchIndicators
+  /** Comment-selection rows; these override saved-comment tints. */
+  selection?: PatchIndicators
 }
 
+type Segment =
+  | {
+      readonly kind: "hunk"
+      readonly key: string
+      readonly hunkIndex: number
+      readonly header?: string
+      readonly patch: string
+      /** First rendered row of this segment within the original hunk. */
+      readonly rowStart: number
+      /** Rendered rows in this segment. */
+      readonly rows: number
+    }
+  | { readonly kind: "card"; readonly key: string }
+
 export function PatchDiff(props: Props) {
-  const [local, diffProps] = splitProps(props, ["diff", "hunkFg", "lineNumberBg", "ref", "scroll", "gutterPadding"])
-  const hunks = createMemo(() => splitPatchHunks(local.diff))
+  const [local, diffProps] = splitProps(props, ["diff", "hunkFg", "lineNumberBg", "ref", "scroll", "gutterPadding", "card", "indicators", "selection"])
+  // DiffRenderable treats an omitted view as unified, so mirror that default.
+  const unified = () => props.view !== "split"
+  const hunks = createMemo(() => splitPatchHunks(local.diff, unified()))
   const chunks = createMemo(() => {
-    if (!local.scroll) return
+    if (!local.scroll || local.card) return
     const result = splitAddedPatch(local.diff, VIRTUAL_CHUNK_LINES)
     return result && lineCount(result) > VIRTUAL_MIN_LINES ? result : undefined
   })
@@ -50,30 +84,117 @@ export function PatchDiff(props: Props) {
     ])
     return { paddingLeft, minDigits: String(Math.max(1, ...last)).length }
   })
-  const nodes = new Map<number, DiffRenderable>()
+  const segments = createMemo((): Segment[] => {
+    // Reading indicators keeps hunk identity tied to the tinted rows. When a
+    // comment is deleted the hunk is recreated with its default diff colors
+    // instead of trying to reconstruct the per-line background.
+    local.indicators
+    const card = local.card
+    const result: Segment[] = []
+    for (const [index, hunk] of hunks().entries()) {
+      const header = index > 0 ? hunk.header : undefined
+      if (card?.hunkIndex === index) {
+        const split = splitHunkPatch(hunk.patch, card.contentBefore)
+        if (split) {
+          const beforeRows = patchRows(split.before, unified())
+          result.push({
+            kind: "hunk", key: `h${index}-a`, hunkIndex: index, header, rowStart: 0,
+            patch: split.before, rows: beforeRows,
+          })
+          result.push({ kind: "card", key: `card-${index}` })
+          if (split.after) {
+            result.push({
+              kind: "hunk", key: `h${index}-b`, hunkIndex: index, rowStart: beforeRows,
+              patch: split.after, rows: patchRows(split.after, unified()),
+            })
+          }
+          continue
+        }
+      }
+      result.push({
+        kind: "hunk", key: `h${index}`, hunkIndex: index, header, rowStart: 0,
+        patch: hunk.patch, rows: hunk.rows ?? patchRows(hunk.patch, unified()),
+      })
+    }
+    return result
+  })
+  const nodes = new Map<string, DiffRenderable>()
+  const applied = new Map<DiffRenderable, Set<number>>()
   let virtualRoot: BoxRenderable | undefined
   local.ref?.({
     hunks: () => {
       if (chunks()) return virtualRoot && !virtualRoot.isDestroyed ? [virtualRoot] : []
-      return [...nodes.entries()].sort(([left], [right]) => left - right).map(([, node]) => node)
-        .filter((node) => !node.isDestroyed)
+      const byHunk = new Map<number, DiffRenderable>()
+      for (const segment of segments()) {
+        if (segment.kind !== "hunk") continue
+        const node = nodes.get(segment.key)
+        if (node && !node.isDestroyed && !byHunk.has(segment.hunkIndex)) byHunk.set(segment.hunkIndex, node)
+      }
+      return [...byHunk.entries()].sort(([left], [right]) => left - right).map(([, node]) => node)
     },
   })
-  const register = (index: number, node: DiffRenderable) => {
-    nodes.set(index, node)
-    onCleanup(() => nodes.delete(index))
+  const paintIndicators = (node: DiffRenderable, hunkIndex: number, rowStart: number, rowCount: number) => {
+    const previous = applied.get(node)
+    if (previous) {
+      for (const row of previous) node.clearLineColor(row)
+      applied.delete(node)
+    }
+    // Selection wins over the saved-comment tint when their rows overlap.
+    const colors = new Map<number, { gutter: ColorInput; content: ColorInput }>()
+    if (local.indicators) {
+      for (const row of local.indicators.rows.get(hunkIndex) ?? []) {
+        colors.set(row, { gutter: local.indicators.gutter, content: local.indicators.content })
+      }
+    }
+    if (local.selection) {
+      for (const row of local.selection.rows.get(hunkIndex) ?? []) {
+        colors.set(row, { gutter: local.selection.gutter, content: local.selection.content })
+      }
+    }
+    const localRows = [...colors.entries()]
+      .filter(([row]) => row >= rowStart && row < rowStart + rowCount)
+      .map(([row, color]) => [row - rowStart, color] as const)
+    if (localRows.length === 0) return
+    for (const [row, color] of localRows) node.setLineColor(row, color)
+    applied.set(node, new Set(localRows.map(([row]) => row)))
   }
+  const register = (
+    key: string,
+    hunkIndex: number,
+    rowStart: number,
+    rowCount: number,
+    node: DiffRenderable,
+  ) => {
+    nodes.set(key, node)
+    paintIndicators(node, hunkIndex, rowStart, rowCount)
+    onCleanup(() => {
+      nodes.delete(key)
+      applied.delete(node)
+    })
+  }
+  createEffect(() => {
+    local.indicators
+    local.selection
+    for (const segment of segments()) {
+      if (segment.kind !== "hunk") continue
+      const node = nodes.get(segment.key)
+      if (node && !node.isDestroyed) paintIndicators(node, segment.hunkIndex, segment.rowStart, segment.rows)
+    }
+  })
   return (
     <Show when={chunks()} fallback={
-      <For each={hunks()}>{(hunk, index) => <>
-        <Show when={index() > 0}>
-          <box width="100%" height={1} backgroundColor={local.lineNumberBg}>
-            <text fg={local.hunkFg} bg={local.lineNumberBg}>{` ${hunk.header ?? ""}`}</text>
-          </box>
-        </Show>
-        <diff {...diffProps} ref={(node: DiffRenderable) => register(index(), node)} diff={hunk.patch}
-          minHeight={hunk.rows} lineNumberBg={local.lineNumberBg} gutter={gutter()} />
-      </>}</For>
+      <For each={segments()}>{(segment) => segment.kind === "card"
+        ? <box width="100%">{local.card!.render()}</box>
+        : <>
+          <Show when={segment.header !== undefined}>
+            <box width="100%" height={1} backgroundColor={local.lineNumberBg}>
+              <text fg={local.hunkFg} bg={local.lineNumberBg}>{` ${segment.header}`}</text>
+            </box>
+          </Show>
+          <diff {...diffProps} ref={(node: DiffRenderable) => register(
+            segment.key, segment.hunkIndex, segment.rowStart, segment.rows, node)}
+            diff={segment.patch} minHeight={segment.rows} lineNumberBg={local.lineNumberBg} gutter={gutter()} />
+        </>}</For>
     }>
       {(items) => <VirtualAddedPatch chunks={items()} scroll={local.scroll!} diffProps={diffProps}
         lineNumberBg={local.lineNumberBg} gutter={gutter()} register={register}
@@ -88,7 +209,7 @@ function VirtualAddedPatch(props: {
   diffProps: Omit<JSX.IntrinsicElements["diff"], "diff" | "lineNumberBg" | "ref">
   lineNumberBg: ColorInput
   gutter: DiffGutterOptions
-  register: (index: number, node: DiffRenderable) => void
+  register: (key: string, hunkIndex: number, rowStart: number, rowCount: number, node: DiffRenderable) => void
   registerRoot: (root: BoxRenderable) => void
 }) {
   const renderer = useRenderer()
@@ -132,7 +253,7 @@ function VirtualAddedPatch(props: {
       <For each={props.chunks}>{(chunk, index) => (
         <Show when={index() >= first() - 1 && index() <= last() + 1} fallback={<box height={chunk.rows} />}>
           <diff {...props.diffProps} ref={(node: DiffRenderable) => {
-            props.register(index(), node)
+            props.register(`chunk-${index()}`, 0, index() * VIRTUAL_CHUNK_LINES, chunk.rows, node)
             queueMicrotask(() => {
               const code = findCode(node)
               if (code) code.onHighlight = chunkHighlights(index())

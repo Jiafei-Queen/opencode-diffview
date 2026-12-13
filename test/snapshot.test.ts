@@ -88,6 +88,71 @@ test("updates progress and removes a review", async () => {
   await expect(snapshots.open(saved.id)).rejects.toThrow("No saved review matches")
 })
 
+test("persists comments separately from the diff", async () => {
+  const { root, snapshots } = await store()
+  const comments = [{
+    id: "c1",
+    anchor: { file: "src/a.ts", hunkIndex: 0, side: "new" as const, startLine: 10, endLine: 12 },
+    fields: { level: "P1", COMMENT: "Keep this in mind." },
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  }]
+  const saved = await snapshots.save({
+    name: "Review",
+    cwd: "/repo",
+    source: "branch",
+    files: files(),
+    reviewed: [],
+    comments,
+  })
+  expect(saved.commentCount).toBe(1)
+  expect(await snapshots.list()).toMatchObject([{ commentCount: 1 }])
+  expect((await snapshots.open(saved.id)).comments).toEqual(comments)
+
+  await snapshots.updateComments!(saved.id, [
+    ...comments,
+    {
+      ...comments[0]!,
+      id: "c2",
+      anchor: { ...comments[0]!.anchor, startLine: 20, endLine: 20 },
+    },
+  ])
+  expect((await snapshots.open(saved.id)).comments).toHaveLength(2)
+  expect((await snapshots.list())[0]!.commentCount).toBe(2)
+  expect(JSON.parse(await Bun.file(path.join(root, saved.id, "comments.json")).text()).comments).toHaveLength(2)
+})
+
+test("drops comments with invalid line ranges", async () => {
+  const { root, snapshots } = await store()
+  const saved = await snapshots.save({
+    name: "Review",
+    cwd: "/repo",
+    source: "branch",
+    files: files(),
+    reviewed: [],
+  })
+  const write = (startLine: number, endLine: number) => writeFile(
+    path.join(root, saved.id, "comments.json"),
+    JSON.stringify({
+      version: 1,
+      comments: [{
+        id: "c1",
+        anchor: { file: "src/a.ts", hunkIndex: 0, side: "new", startLine, endLine },
+        fields: { COMMENT: "hi" },
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      }],
+    }),
+  )
+
+  await write(2.5, 3)
+  expect((await snapshots.open(saved.id)).comments).toEqual([])
+  await write(4, 2)
+  expect((await snapshots.open(saved.id)).comments).toEqual([])
+  await write(1, 2)
+  expect((await snapshots.open(saved.id)).comments).toHaveLength(1)
+})
+
 test("updates an existing review by id", async () => {
   const { snapshots } = await store()
   const saved = await snapshots.save({
@@ -156,5 +221,6 @@ test("keeps reads and blocks writes in read-only mode", async () => {
     reviewed: [],
   })).rejects.toThrow("--no-save")
   await expect(readOnly.updateProgress(saved.id, ["src/a.ts"])).rejects.toThrow("--no-save")
+  await expect(readOnly.updateComments!(saved.id, [])).rejects.toThrow("--no-save")
   await expect(readOnly.remove(saved.id)).rejects.toThrow("--no-save")
 })

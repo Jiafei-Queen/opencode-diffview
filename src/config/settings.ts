@@ -1,5 +1,6 @@
 import { readJsonFile, writeJsonFile } from "./io"
 import { settingsFile } from "./paths"
+import { isExportTarget, type ExportTarget } from "../comment/export"
 import { isKeymap, type Keymap } from "../ui/keymap"
 import { scrollLines, scrollWheel } from "../ui/scroll"
 import { DEFAULT_THEME, hasTheme, type ThemeMode } from "../ui/themes"
@@ -13,6 +14,15 @@ export type ScrollSettings = {
   readonly wheel: number
 }
 
+export type CommentSettings = {
+  /** Copy the exported Markdown to the clipboard when the viewer closes. */
+  readonly clipboardOnExit: boolean
+  /** Print the exported Markdown to stdout after the viewer closes. */
+  readonly stdout: boolean
+  /** Destination selected last in the export dialog. */
+  readonly exportTarget: ExportTarget
+}
+
 export type Settings = {
   readonly version: number
   readonly theme: string
@@ -22,6 +32,7 @@ export type Settings = {
   readonly tree: boolean
   readonly single: boolean
   readonly scroll: ScrollSettings
+  readonly comments: CommentSettings
 }
 
 export type SettingsOverrides = {
@@ -33,6 +44,8 @@ export type SettingsOverrides = {
   readonly single?: boolean
   readonly scrollLines?: number
   readonly scrollWheel?: number
+  readonly commentsClipboard?: boolean
+  readonly commentsStdout?: boolean
 }
 
 export type SettingsChange = {
@@ -43,6 +56,7 @@ export type SettingsChange = {
   readonly tree?: boolean
   readonly single?: boolean
   readonly scroll?: Partial<ScrollSettings>
+  readonly comments?: Partial<CommentSettings>
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -54,6 +68,7 @@ export const DEFAULT_SETTINGS: Settings = {
   tree: true,
   single: false,
   scroll: { lines: 1, wheel: 1 },
+  comments: { clipboardOnExit: false, stdout: false, exportTarget: "file" },
 }
 
 export async function loadSettings(file = settingsFile()): Promise<Settings> {
@@ -76,6 +91,9 @@ export function parseSettings(value: unknown): Settings {
   const scroll = input.scroll && typeof input.scroll === "object"
     ? input.scroll as Record<string, unknown>
     : {}
+  const comments = input.comments && typeof input.comments === "object"
+    ? input.comments as Record<string, unknown>
+    : {}
   return {
     version: SETTINGS_VERSION,
     theme: typeof input.theme === "string" && hasTheme(input.theme) ? input.theme : DEFAULT_SETTINGS.theme,
@@ -89,6 +107,17 @@ export function parseSettings(value: unknown): Settings {
     scroll: {
       lines: typeof scroll.lines === "number" ? scrollLines(scroll.lines) : DEFAULT_SETTINGS.scroll.lines,
       wheel: typeof scroll.wheel === "number" ? scrollWheel(scroll.wheel) : DEFAULT_SETTINGS.scroll.wheel,
+    },
+    comments: {
+      clipboardOnExit: typeof comments.clipboardOnExit === "boolean"
+        ? comments.clipboardOnExit
+        : DEFAULT_SETTINGS.comments.clipboardOnExit,
+      stdout: typeof comments.stdout === "boolean"
+        ? comments.stdout
+        : DEFAULT_SETTINGS.comments.stdout,
+      exportTarget: isExportTarget(comments.exportTarget)
+        ? comments.exportTarget
+        : DEFAULT_SETTINGS.comments.exportTarget,
     },
   }
 }
@@ -106,6 +135,11 @@ export function applyOverrides(settings: Settings, overrides: SettingsOverrides)
       lines: overrides.scrollLines === undefined ? settings.scroll.lines : scrollLines(overrides.scrollLines),
       wheel: overrides.scrollWheel === undefined ? settings.scroll.wheel : scrollWheel(overrides.scrollWheel),
     },
+    comments: {
+      clipboardOnExit: overrides.commentsClipboard ?? settings.comments.clipboardOnExit,
+      stdout: overrides.commentsStdout ?? settings.comments.stdout,
+      exportTarget: settings.comments.exportTarget,
+    },
   }
 }
 
@@ -121,6 +155,11 @@ export function mergeSettings(settings: Settings, change: SettingsChange): Setti
     scroll: {
       lines: change.scroll?.lines === undefined ? settings.scroll.lines : scrollLines(change.scroll.lines),
       wheel: change.scroll?.wheel === undefined ? settings.scroll.wheel : scrollWheel(change.scroll.wheel),
+    },
+    comments: {
+      clipboardOnExit: change.comments?.clipboardOnExit ?? settings.comments.clipboardOnExit,
+      stdout: change.comments?.stdout ?? settings.comments.stdout,
+      exportTarget: change.comments?.exportTarget ?? settings.comments.exportTarget,
     },
   }
 }

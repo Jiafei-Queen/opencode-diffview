@@ -23,3 +23,15 @@ export async function writeJsonFile(file: string, value: unknown) {
     await rename(temporary, file)
   }
 }
+
+export async function writeTextFile(file: string, content: string) {
+  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
+  const temporary = `${file}.${randomUUID()}.tmp`
+  await writeFile(temporary, content, { mode: 0o600 })
+  try {
+    await rename(temporary, file)
+  } catch {
+    await rm(file, { force: true })
+    await rename(temporary, file)
+  }
+}

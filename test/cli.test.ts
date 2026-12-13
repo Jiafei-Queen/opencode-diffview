@@ -50,6 +50,15 @@ test("disables writes with --no-save", () => {
   expect(parseArguments(["--no-save"])).toMatchObject({ type: "run", noSave: true })
 })
 
+test("parses comment export options", () => {
+  expect(parseArguments(["--comments-clipboard", "--comments-stdout"])).toMatchObject({
+    type: "run", overrides: { commentsClipboard: true, commentsStdout: true },
+  })
+  expect(parseArguments(["--no-comments-clipboard", "--no-comments-stdout"])).toMatchObject({
+    type: "run", overrides: { commentsClipboard: false, commentsStdout: false },
+  })
+})
+
 test("rejects conflicting or unknown arguments", () => {
   expect(() => parseArguments(["--patch", "a.diff", "--base", "main"])).toThrow("--base")
   expect(() => parseArguments(["--source", "turn"])).toThrow("--source")

@@ -23,6 +23,7 @@ import {
   type DocumentFile,
   type SearchMatch,
   type VimCursor,
+  type VimDocument,
   type VimSelection,
 } from "./document"
 import {
@@ -79,6 +80,11 @@ export type VimActions = {
   readonly openSave: (name?: string) => void
   readonly openSaved: () => void
   readonly openHelp: () => void
+  readonly commentList: () => void
+  readonly commentSelection: (selection: VimSelection) => void
+  readonly exportComments: (path?: string) => void
+  readonly exportClipboard: () => void
+  readonly exportStdout: () => void
   readonly cycleTheme: (step: number) => void
   readonly setTheme: (name: string) => boolean
   readonly markReviewed: () => void
@@ -107,6 +113,8 @@ export type VimController = {
   readonly cursorLocation: Accessor<VimCursorLocation | undefined>
   /** Structured VISUAL range, intended for the future comment action. */
   readonly selection: Accessor<VimSelection | undefined>
+  readonly document: Accessor<VimDocument>
+  readonly commentSelecting: Accessor<boolean>
   readonly moveCursorToScreen: (x: number, y: number) => boolean
   readonly moveCursorToFile: (fileIndex: number) => boolean
   readonly restoreCursor: (location: VimCursorLocation) => boolean
@@ -142,12 +150,14 @@ export function createVimController(options: VimControllerOptions): VimControlle
   const [linewise, setLinewise] = createSignal(false)
   const [selection, setSelection] = createSignal<VimSelection>()
   const [prompt, setPrompt] = createSignal<VimPrompt>()
+  const [commentSelecting, setCommentSelecting] = createSignal(false)
   const [search, setSearch] = createSignal<SearchState>()
   const [pending, setPendingState] = createSignal("")
   const commandHistory: string[] = []
   const searchHistory: string[] = []
   let historyIndex = 0
   let pendingTimer: ReturnType<typeof setTimeout> | undefined
+  let preservedSelection: VimSelection | undefined
   let enabled = false
   let suspended = false
   let revealing = false
@@ -287,8 +297,7 @@ export function createVimController(options: VimControllerOptions): VimControlle
       if (mode() === "visual" || mode() === "visual-line") {
         const active = selection()
         if (!active) return
-        const range = selectionCursorRange(active)
-        applySelection(renderContext, document(), range.start, range.end, active.linewise)
+        paintVisualSelection(active)
         return
       }
       const active = search()
@@ -351,6 +360,8 @@ export function createVimController(options: VimControllerOptions): VimControlle
     setAnchor(undefined)
     setSelection(undefined)
     setLinewise(false)
+    setCommentSelecting(false)
+    preservedSelection = undefined
   }
 
   function handleKey(event: KeyEvent): VimKeyResult {
@@ -400,6 +411,18 @@ export function createVimController(options: VimControllerOptions): VimControlle
     }
     if (upperKey(event, "v")) {
       enterVisual(true)
+      return true
+    }
+    if (upperKey(event, "c")) {
+      enterCommentSelection()
+      return true
+    }
+    if (plainKey(event, "c")) {
+      options.actions.commentList()
+      return true
+    }
+    if (plainKey(event, "e")) {
+      options.actions.exportComments()
       return true
     }
     if (plainKey(event, "y")) {
@@ -490,6 +513,10 @@ export function createVimController(options: VimControllerOptions): VimControlle
       exitVisual()
       return true
     }
+    if (commentSelecting() && (event.name === "return" || upperKey(event, "c"))) {
+      finishCommentSelection()
+      return true
+    }
     if (plainKey(event, "v")) {
       if (mode() === "visual") exitVisual()
       else {
@@ -512,6 +539,10 @@ export function createVimController(options: VimControllerOptions): VimControlle
       yankSelection()
       return true
     }
+    if (plainKey(event, "c")) {
+      finishCommentSelection()
+      return true
+    }
     if (plainKey(event, "o")) {
       const current = cursor()
       const previous = anchor()
@@ -523,6 +554,7 @@ export function createVimController(options: VimControllerOptions): VimControlle
       return true
     }
     if (event.name === ":") {
+      preservedSelection = selection()
       exitVisual()
       openPrompt("command", 1)
       return true
@@ -696,9 +728,34 @@ export function createVimController(options: VimControllerOptions): VimControlle
     setAnchor(undefined)
     setSelection(undefined)
     setLinewise(false)
+    setCommentSelecting(false)
     setMode("normal")
     clearSelection(renderContext)
     revealAndPaint()
+  }
+
+  function enterCommentSelection() {
+    setCommentSelecting(true)
+    if (mode() === "visual" || mode() === "visual-line") {
+      // The native highlight may already be on screen from plain VISUAL; repaint
+      // so it follows the comment-mode rules (new-file rows only in unified).
+      refreshVisual()
+      return
+    }
+    const current = cursor()
+    setAnchor(current)
+    setLinewise(true)
+    setMode("visual-line")
+    setSelection({ anchor: current, focus: current, linewise: true })
+    clearSelection(renderContext)
+    refreshVisual()
+  }
+
+  function finishCommentSelection() {
+    const active = selection()
+    setCommentSelecting(false)
+    exitVisual()
+    if (active) options.actions.commentSelection(active)
   }
 
   function moveCursorToScreen(x: number, y: number) {
@@ -749,6 +806,18 @@ export function createVimController(options: VimControllerOptions): VimControlle
     setMode("normal")
   }
 
+  function paintVisualSelection(active: VimSelection) {
+    // Comment selection in unified only covers new-file rows, which the
+    // viewer paints from the structured range. Plain VISUAL keeps the native
+    // selection so removed rows remain selectable (and copyable).
+    if (commentSelecting() && renderContext.view() === "unified") {
+      clearSelection(renderContext)
+      return
+    }
+    const range = selectionCursorRange(active)
+    applySelection(renderContext, document(), range.start, range.end, active.linewise)
+  }
+
   function refreshVisual() {
     const start = anchor()
     if (!start) return
@@ -756,10 +825,7 @@ export function createVimController(options: VimControllerOptions): VimControlle
     const active: VimSelection = { anchor: start, focus: current, linewise: linewise() }
     setSelection(active)
     revealAndPaint()
-    const paint = () => {
-      const range = selectionCursorRange(active)
-      applySelection(renderContext, document(), range.start, range.end, active.linewise)
-    }
+    const paint = () => paintVisualSelection(active)
     paint()
     options.scroll()?.afterLayout(paint)
     options.renderer.requestAnimationFrame(paint)
@@ -833,6 +899,7 @@ export function createVimController(options: VimControllerOptions): VimControlle
   function cancelPrompt() {
     setPrompt(undefined)
     setMode("normal")
+    preservedSelection = undefined
     revealAndPaint()
   }
 
@@ -847,6 +914,7 @@ export function createVimController(options: VimControllerOptions): VimControlle
         commandHistory.push(value)
         executeCommand(value)
       }
+      preservedSelection = undefined
       revealAndPaint()
       return
     }
@@ -968,6 +1036,26 @@ export function createVimController(options: VimControllerOptions): VimControlle
       case "saved":
         options.actions.openSaved()
         break
+      case "comment": {
+        const active = preservedSelection ?? selection()
+        preservedSelection = undefined
+        if (active) {
+          setCommentSelecting(false)
+          options.actions.commentSelection(active)
+        } else {
+          enterCommentSelection()
+        }
+        break
+      }
+      case "export":
+        options.actions.exportComments(command.path)
+        break
+      case "exportClipboard":
+        options.actions.exportClipboard()
+        break
+      case "exportStdout":
+        options.actions.exportStdout()
+        break
       case "help":
         options.actions.openHelp()
         break
@@ -1041,6 +1129,8 @@ export function createVimController(options: VimControllerOptions): VimControlle
     cursorFileIndex,
     cursorLocation,
     selection,
+    document,
+    commentSelecting,
     moveCursorToScreen,
     moveCursorToFile,
     restoreCursor,

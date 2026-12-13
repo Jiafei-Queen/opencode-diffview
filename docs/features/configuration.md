@@ -17,7 +17,8 @@ $XDG_CONFIG_HOME/ocdiff/config.json      # otherwise
   "view": "auto",
   "tree": true,
   "single": false,
-  "scroll": { "lines": 1, "wheel": 1 }
+  "scroll": { "lines": 1, "wheel": 1 },
+  "comments": { "clipboardOnExit": false, "stdout": false, "exportTarget": "file" }
 }
 ```
 
@@ -33,6 +34,9 @@ $XDG_CONFIG_HOME/ocdiff/config.json      # otherwise
 | `single` | boolean | `false` |
 | `scroll.lines` | integer 1–20 | `1` |
 | `scroll.wheel` | number 0.25–5 | `1` |
+| `comments.clipboardOnExit` | boolean | `false` |
+| `comments.stdout` | boolean | `false` |
+| `comments.exportTarget` | `file`, `clipboard`, `stdout` | `file` |
 
 Validation is per field: unknown or invalid values fall back to the default
 without discarding the rest of the file. Scroll values are clamped to their
@@ -41,16 +45,23 @@ range. `version` is informational and written on every save.
 ## Precedence and writes
 
 1. Explicit command-line flags.
-2. The config file.
-3. Built-in defaults.
+2. Environment variables for comment export.
+3. The config file.
+4. Built-in defaults.
+
+The comment environment variables are `OCDIFF_COMMENTS_CLIPBOARD` and
+`OCDIFF_COMMENTS_STDOUT`; they accept `1`/`0`, `true`/`false`, `yes`/`no`, and
+`on`/`off`. CLI flags `--comments-clipboard`, `--no-comments-clipboard`,
+`--comments-stdout`, and `--no-comments-stdout` win over both.
 
 Only interactive changes are written back: cycling themes with `t` / `T`,
 toggling the tree with `b`, single-file mode with `s`, the layout with `v`
-(OpenCode) or `:diff` (Vim), and switching keymaps with
-`:set keymap=opencode|vim`. Command-line values such as `--theme`, `--mode`,
-`--keymap`, `--view`, `--no-tree`, `--single`, `--scroll-lines`, and
-`--scroll-wheel` apply to the current run only. Scroll speed has no in-viewer
-control; set it in the file or with the flags.
+(OpenCode) or `:diff` (Vim), switching keymaps with
+`:set keymap=opencode|vim`, and choosing an export target from the export
+picker or `:export`. Command-line values such as `--theme`, `--mode`,
+`--keymap`, `--view`, `--no-tree`, `--single`, `--scroll-lines`,
+`--scroll-wheel`, and the comment flags apply to the current run only. Scroll
+speed has no in-viewer control; set it in the file or with the flags.
 
 `source`, `base`, and the working directory are deliberately not persisted;
 silently reopening a different comparison would be surprising. `ocdiff` never

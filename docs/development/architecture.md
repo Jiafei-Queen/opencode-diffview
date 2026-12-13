@@ -82,10 +82,24 @@ Saving a review is explicit (`Ctrl+S`); progress is persisted only after a
 review exists. Opening a saved review swaps the viewer's provider to a
 read-only `Saved` provider and restores reviewed markers.
 
+Comments are structured data (`Comment` with a file/hunk/side/line anchor) and
+are persisted in a separate `comments.json` per snapshot, so editing a comment
+never rewrites the stored diff. `snapshot.updateComments` is debounced like
+review progress. Without a saved review comments stay in memory and closing or
+switching source can prompt to save, export, or discard them. Markdown is an
+export format only; `src/comment/format.ts` owns the template parser and
+formatter, while `src/comment/anchor.ts` normalizes selections, resolves anchors
+back to logical lines, and implements overlap snapping. `C` selection in
+OpenCode maps mouse coordinates through the same `positionAt` document model as
+Vim, exposed by `src/ui/diff-document.ts`.
+
 `PatchDiff` retains the upstream multi-hunk rendering and large-addition
 virtualization. Files over 3000 added lines are split into 128-line chunks;
 only the visible chunks and one chunk on either side are mounted. Highlighting
-runs against the whole file before highlights are sliced into chunks.
+runs against the whole file before highlights are sliced into chunks. An active
+comment card temporarily disables virtualization for its file and splits the
+target hunk at the selected line, recomputing both `@@` headers and row counts;
+saved comments only tint the rows through `setLineColor`.
 
 ## Themes
 

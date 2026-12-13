@@ -10,7 +10,7 @@ import {
   parseSettings,
   saveSettings,
 } from "../src/config/settings"
-import { settingsFile } from "../src/config/paths"
+import { commentFormatFile, settingsFile } from "../src/config/paths"
 
 const roots: string[] = []
 
@@ -60,6 +60,7 @@ test("keeps valid fields and clamps scroll speed", () => {
     tree: false,
     single: true,
     scroll: { lines: 20, wheel: 0.25 },
+    comments: { clipboardOnExit: false, stdout: false, exportTarget: "file" },
   })
 })
 
@@ -95,4 +96,20 @@ test("resolves the config path from XDG and the app override", () => {
     .toBe(path.join("/home/user", ".config", "ocdiff", "config.json"))
   expect(settingsFile({ OCDIFF_CONFIG_HOME: "/custom" }, "/home/user"))
     .toBe(path.join(path.resolve("/custom"), "config.json"))
+  expect(commentFormatFile({ XDG_CONFIG_HOME: "/xdg" }, "/home/user"))
+    .toBe(path.join("/xdg", "ocdiff", "comment_format.md"))
+})
+
+test("keeps comment export settings opt-in and overrideable", () => {
+  expect(DEFAULT_SETTINGS.comments).toEqual({ clipboardOnExit: false, stdout: false, exportTarget: "file" })
+  expect(parseSettings({ comments: { clipboardOnExit: true, stdout: "yes" } }).comments)
+    .toEqual({ clipboardOnExit: true, stdout: false, exportTarget: "file" })
+  expect(parseSettings({ comments: { exportTarget: "clipboard" } }).comments.exportTarget).toBe("clipboard")
+  expect(parseSettings({ comments: { exportTarget: "printer" } }).comments.exportTarget).toBe("file")
+  expect(applyOverrides(DEFAULT_SETTINGS, { commentsClipboard: true }).comments)
+    .toEqual({ clipboardOnExit: true, stdout: false, exportTarget: "file" })
+  expect(mergeSettings(DEFAULT_SETTINGS, { comments: { stdout: true } }).comments)
+    .toEqual({ clipboardOnExit: false, stdout: true, exportTarget: "file" })
+  expect(mergeSettings(DEFAULT_SETTINGS, { comments: { exportTarget: "stdout" } }).comments)
+    .toEqual({ clipboardOnExit: false, stdout: false, exportTarget: "stdout" })
 })

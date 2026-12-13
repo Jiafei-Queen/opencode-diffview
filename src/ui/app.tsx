@@ -15,6 +15,11 @@ export async function runViewer(options: {
   snapshots?: SnapshotPort
   workspace?: string
   snapshot?: OpenSnapshot
+  commentFormat?: string
+  commentsClipboardOnExit?: boolean
+  exportComments?: (path: string, markdown: string) => Promise<string>
+  onCommentsExport?: (markdown: string) => void
+  onStdoutExport?: (markdown: string) => void
   onThemeChange?: (name: string) => void
   onPreferencesChange?: (value: ViewerPreferences) => void
   stdin?: ReadStream
@@ -36,6 +41,11 @@ export async function runViewer(options: {
         <DiffViewer provider={options.provider} preferences={options.preferences}
           snapshots={options.snapshots} workspace={options.workspace} snapshot={options.snapshot}
           clipboard={clipboard}
+          commentFormat={options.commentFormat}
+          commentsClipboardOnExit={options.commentsClipboardOnExit}
+          exportComments={options.exportComments}
+          onCommentsExport={options.onCommentsExport}
+          onStdoutExport={options.onStdoutExport}
           onPreferencesChange={options.onPreferencesChange}
           onClose={() => renderer.destroy()} />
       </ThemeProvider>

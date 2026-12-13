@@ -104,30 +104,95 @@ export function positionAt(
       if (!node || node.isDestroyed) continue
       const codes = collectCodeRenderables(node)
       for (const [codeIndex, code] of codes.entries()) {
+        if (code.isDestroyed) continue
         if (x < Math.trunc(code.x) || x >= Math.trunc(code.x) + code.width) continue
         const localRow = Math.trunc(y) - Math.trunc(code.y)
         if (localRow < 0 || localRow >= code.height) continue
+        const lineIndex = lineIndexForRow(
+          split, document, fileIndex, hunkIndex, node, codes, codeIndex, code, localRow,
+        )
+        if (lineIndex === undefined) continue
+        const line = document.lines[lineIndex]!
         const info = code.lineInfo
         const sourceRow = info.lineSources[localRow]
-        if (sourceRow === undefined) continue
         const first = info.lineSources.findIndex((source) => source === sourceRow)
         const base = first === -1 ? 0 : info.lineStartCols[first] ?? 0
         const display = Math.trunc(x) - Math.trunc(code.x) + (info.lineStartCols[localRow] ?? 0) - base
-        const offset = Math.max(0, Math.trunc(code.y) - Math.trunc(node.y))
-        const lineIndex = document.lines.findIndex((line) => {
-          if (line.fileIndex !== fileIndex || line.hunkIndex !== hunkIndex) return false
-          if (!split) return line.row === sourceRow + offset
-          if (line.splitRow !== sourceRow) return false
-          if (codes.length <= 1) return true
-          if (codeIndex === 0) return line.splitSide === "left" || line.splitSide === "both"
-          return line.splitSide === "right" || line.splitSide === "both"
-        })
-        if (lineIndex === -1) continue
-        const line = document.lines[lineIndex]!
         return { line: lineIndex, column: charColumn(line.text, display) }
       }
     }
   }
+}
+
+/** Map a click on a line-number gutter to a logical diff line. */
+export function gutterLineAt(
+  context: VimRenderContext,
+  document: VimDocument,
+  x: number,
+  y: number,
+): number | undefined {
+  const split = context.view() === "split"
+  let best: {
+    fileIndex: number
+    hunkIndex: number
+    node: Renderable
+    codes: CodeRenderable[]
+    codeIndex: number
+    code: CodeRenderable
+    localRow: number
+  } | undefined
+  for (const [fileIndex, reference] of context.patches) {
+    const nodes = reference.hunks()
+    for (const [hunkIndex, node] of nodes.entries()) {
+      if (!node || node.isDestroyed) continue
+      const codes = collectCodeRenderables(node)
+      for (const [codeIndex, code] of codes.entries()) {
+        if (code.isDestroyed) continue
+        // The gutter sits between the line-number container's left edge and
+        // the code cells. Checking the container prevents a content click on
+        // one split side from being read as the other side's gutter.
+        const parent = code.parent
+        if (!parent) continue
+        const left = Math.trunc(parent.x)
+        if (Math.trunc(x) < left || Math.trunc(x) >= Math.trunc(code.x)) continue
+        const localRow = Math.trunc(y) - Math.trunc(code.y)
+        if (localRow < 0 || localRow >= code.height) continue
+        if (best && Math.trunc(best.code.x) <= Math.trunc(code.x)) continue
+        best = { fileIndex, hunkIndex, node, codes, codeIndex, code, localRow }
+      }
+    }
+  }
+  if (!best) return
+  return lineIndexForRow(
+    split, document, best.fileIndex, best.hunkIndex, best.node,
+    best.codes, best.codeIndex, best.code, best.localRow,
+  )
+}
+
+function lineIndexForRow(
+  split: boolean,
+  document: VimDocument,
+  fileIndex: number,
+  hunkIndex: number,
+  node: Renderable,
+  codes: readonly CodeRenderable[],
+  codeIndex: number,
+  code: CodeRenderable,
+  localRow: number,
+): number | undefined {
+  const info = code.lineInfo
+  const sourceRow = info.lineSources[localRow]
+  if (sourceRow === undefined) return
+  const offset = Math.max(0, Math.trunc(code.y) - Math.trunc(node.y))
+  const index = document.lines.findIndex((line) => {
+    if (line.fileIndex !== fileIndex || line.hunkIndex !== hunkIndex) return false
+    if (!split) return line.row === sourceRow + offset
+    if (line.splitRow !== sourceRow) return false
+    if (codes.length <= 1) return true
+    if (codeIndex === 0) return line.splitSide === "left" || line.splitSide === "both"
+    return line.splitSide === "right" || line.splitSide === "both"
+  })
+  return index === -1 ? undefined : index
 }
 
 export function revealLine(context: VimRenderContext, y: number) {

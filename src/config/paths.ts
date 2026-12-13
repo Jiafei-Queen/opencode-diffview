@@ -22,3 +22,8 @@ export function configRoot(env: NodeJS.ProcessEnv = process.env, home = homedir(
 export function settingsFile(env?: NodeJS.ProcessEnv, home?: string) {
   return path.join(configRoot(env, home), "config.json")
 }
+
+/** Human-editable Markdown template used when exporting comments. */
+export function commentFormatFile(env?: NodeJS.ProcessEnv, home?: string) {
+  return path.join(configRoot(env, home), "comment_format.md")
+}

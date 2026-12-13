@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto"
 import { mkdir, readFile, readdir, rm, stat } from "node:fs/promises"
 import path from "node:path"
 import type {
+  Comment,
+  CommentAnchor,
   DiffFile,
   DiffMode,
   DiffProvider,
@@ -33,10 +35,13 @@ type StoredMeta = {
   readonly base?: string
   readonly detail?: string
   readonly reviewed: readonly string[]
+  readonly commentCount?: number
   readonly files: readonly StoredFile[]
 }
 
 type StoredDiff = { readonly version: number; readonly files: readonly DiffFile[] }
+
+type StoredComments = { readonly version: number; readonly comments: readonly Comment[] }
 
 export function createSnapshotStore(directory = snapshotsDirectory()): SnapshotPort {
   async function readMeta(id: string): Promise<StoredMeta | undefined> {
@@ -46,9 +51,14 @@ export function createSnapshotStore(directory = snapshotsDirectory()): SnapshotP
   }
 
   async function directorySize(id: string) {
-    const sizes = await Promise.all(["meta.json", "diff.json"].map((file) =>
+    const sizes = await Promise.all(["meta.json", "diff.json", "comments.json"].map((file) =>
       stat(path.join(directory, id, file)).then((value) => value.size).catch(() => 0)))
     return sizes.reduce((total, size) => total + size, 0)
+  }
+
+  async function readComments(id: string): Promise<readonly Comment[]> {
+    const value = await readJsonFile(path.join(directory, id, "comments.json"))
+    return isComments(value) ? value.comments : []
   }
 
   async function allMeta(): Promise<StoredMeta[]> {
@@ -108,6 +118,7 @@ export function createSnapshotStore(directory = snapshotsDirectory()): SnapshotP
         status: file.status,
       }))
       const names = new Set(files.map((file) => file.file))
+      const comments = (draft.comments ?? []).filter((comment) => names.has(comment.anchor.file))
       const meta: StoredMeta = {
         version: VERSION,
         id,
@@ -119,11 +130,14 @@ export function createSnapshotStore(directory = snapshotsDirectory()): SnapshotP
         ...(draft.base === undefined ? {} : { base: draft.base }),
         ...(draft.detail === undefined ? {} : { detail: draft.detail }),
         reviewed: [...new Set(draft.reviewed)].filter((file) => names.has(file)),
+        commentCount: comments.length,
         files,
       }
       const diff: StoredDiff = { version: VERSION, files: draft.files }
+      const storedComments: StoredComments = { version: VERSION, comments }
       await mkdir(path.join(directory, id), { recursive: true, mode: 0o700 })
       await writeJsonFile(path.join(directory, id, "diff.json"), diff)
+      await writeJsonFile(path.join(directory, id, "comments.json"), storedComments)
       await writeMeta(meta)
       return summarize(meta)
     },
@@ -136,6 +150,20 @@ export function createSnapshotStore(directory = snapshotsDirectory()): SnapshotP
         ...meta,
         updatedAt: new Date().toISOString(),
         reviewed: [...new Set(reviewed)].filter((file) => names.has(file)),
+      })
+    },
+
+    async updateComments(id, comments) {
+      const meta = await readMeta(id)
+      if (!meta) throw new Error("The saved review no longer exists.")
+      const names = new Set(meta.files.map((file) => file.file))
+      const filtered = comments.filter((comment) => names.has(comment.anchor.file))
+      const stored: StoredComments = { version: VERSION, comments: filtered }
+      await writeJsonFile(path.join(directory, meta.id, "comments.json"), stored)
+      await writeMeta({
+        ...meta,
+        updatedAt: new Date().toISOString(),
+        commentCount: filtered.length,
       })
     },
 
@@ -159,6 +187,7 @@ export function createSnapshotStore(directory = snapshotsDirectory()): SnapshotP
       return {
         summary: await summarize(meta),
         provider: createSavedProvider(diff.files, meta.name),
+        comments: await readComments(meta.id),
       }
     },
   }
@@ -187,6 +216,7 @@ export function readOnlySnapshotPort(store: SnapshotPort): SnapshotPort {
     writable: false,
     save: deny,
     updateProgress: deny,
+    updateComments: deny,
     remove: deny,
   }
 }
@@ -217,6 +247,7 @@ function summary(meta: StoredMeta, bytes: number): SnapshotSummary {
     ...(meta.detail === undefined ? {} : { detail: meta.detail }),
     fileCount: meta.files.length,
     reviewed: meta.reviewed,
+    commentCount: meta.commentCount ?? 0,
     bytes,
   }
 }
@@ -233,6 +264,7 @@ function isMeta(value: unknown, id: string): value is StoredMeta {
     && typeof meta.source === "string"
     && (meta.base === undefined || typeof meta.base === "string")
     && (meta.detail === undefined || typeof meta.detail === "string")
+    && (meta.commentCount === undefined || typeof meta.commentCount === "number")
     && Array.isArray(meta.reviewed) && meta.reviewed.every((file) => typeof file === "string")
     && Array.isArray(meta.files) && meta.files.every(isStoredFile)
 }
@@ -260,4 +292,42 @@ function isDiffFile(value: unknown): value is DiffFile {
     && typeof file.additions === "number"
     && typeof file.deletions === "number"
     && (file.status === "added" || file.status === "deleted" || file.status === "modified")
+}
+
+function isComments(value: unknown): value is StoredComments {
+  if (!value || typeof value !== "object") return false
+  const stored = value as Record<string, unknown>
+  return stored.version === VERSION
+    && Array.isArray(stored.comments)
+    && stored.comments.every(isComment)
+}
+
+function isComment(value: unknown): value is Comment {
+  if (!value || typeof value !== "object") return false
+  const comment = value as Record<string, unknown>
+  return typeof comment.id === "string"
+    && isAnchor(comment.anchor)
+    && isFields(comment.fields)
+    && typeof comment.createdAt === "string"
+    && typeof comment.updatedAt === "string"
+}
+
+function isAnchor(value: unknown): value is CommentAnchor {
+  if (!value || typeof value !== "object") return false
+  const anchor = value as Record<string, unknown>
+  return typeof anchor.file === "string"
+    && isLineNumber(anchor.hunkIndex)
+    && (anchor.side === "old" || anchor.side === "new")
+    && isLineNumber(anchor.startLine)
+    && isLineNumber(anchor.endLine)
+    && anchor.startLine <= anchor.endLine
+}
+
+function isLineNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0
+}
+
+function isFields(value: unknown): value is Record<string, string> {
+  if (!value || typeof value !== "object") return false
+  return Object.values(value).every((field) => typeof field === "string")
 }

@@ -51,7 +51,7 @@ export function splitAddedPatch(patch: string, size: number): AddedPatchChunk[] 
   })
 }
 
-export function splitPatchHunks(patch: string): PatchHunk[] {
+export function splitPatchHunks(patch: string, unified = false): PatchHunk[] {
   const starts = [...patch.matchAll(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@.*$/gm)].map((match) => match.index)
   if (starts.length <= 1) return [{ patch }]
   const prefix = patch.slice(0, starts[0])
@@ -61,13 +61,104 @@ export function splitPatchHunks(patch: string): PatchHunk[] {
     return {
       header: patch.slice(start, lineEnd === -1 ? end : lineEnd),
       patch: prefix + patch.slice(start, end),
-      rows: splitRows(patch.slice(start, end)),
+      rows: splitRows(patch.slice(start, end), unified),
     }
   })
 }
 
-function splitRows(hunk: string) {
+export interface SplitHunkPatch {
+  readonly before: string
+  readonly after?: string
+}
+
+/**
+ * Split a single-hunk patch after `contentBefore` content lines so an inline
+ * card can be inserted. Hunk headers and line counts are recomputed; prefix
+ * lines (`diff --git`, `---`, `+++`) are repeated in both pieces.
+ */
+export function splitHunkPatch(patch: string, contentBefore: number): SplitHunkPatch | undefined {
+  const start = patch.search(/^@@ /m)
+  if (start === -1) return
+  const headerEnd = patch.indexOf("\n", start)
+  const headerLine = patch.slice(start, headerEnd === -1 ? patch.length : headerEnd)
+  const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/.exec(headerLine)
+  if (!header) return
+  const body = headerEnd === -1 ? "" : patch.slice(headerEnd + 1).replace(/\n$/, "")
+  const raw = body.length === 0 ? [] : body.split("\n")
+  const content = raw.filter((line) => !line.startsWith("\\"))
+  if (contentBefore <= 0) return
+  if (contentBefore >= content.length) return { before: patch }
+
+  let cut = 0
+  let seen = 0
+  while (cut < raw.length && seen < contentBefore) {
+    if (!raw[cut]!.startsWith("\\")) seen++
+    cut++
+  }
+  // Keep "\ No newline" markers attached to the preceding line.
+  while (cut < raw.length && raw[cut]!.startsWith("\\")) cut++
+
+  const beforeRaw = raw.slice(0, cut)
+  const afterRaw = raw.slice(cut)
+  const prefix = prefixOf(patch, start)
+  const beforeCounts = countHunkLines(beforeRaw)
+  const afterCounts = countHunkLines(afterRaw)
+  const oldStart = Number(header[1])
+  const newStart = Number(header[3])
+  const rest = header[5] ?? ""
+  const beforeHeader = hunkHeader(oldStart, beforeCounts.old, newStart, beforeCounts.new, rest)
+  const afterHeader = hunkHeader(
+    oldStart + beforeCounts.old,
+    afterCounts.old,
+    newStart + beforeCounts.new,
+    afterCounts.new,
+    rest,
+  )
+  return {
+    before: `${prefix}${beforeHeader}\n${beforeRaw.join("\n")}`,
+    after: `${prefix}${afterHeader}\n${afterRaw.join("\n")}`,
+  }
+}
+
+function prefixOf(patch: string, headerStart: number) {
+  return patch.slice(0, headerStart)
+}
+
+function hunkHeader(oldStart: number, oldCount: number, newStart: number, newCount: number, rest: string) {
+  return `@@ -${oldStart},${oldCount} +${newStart},${newCount} @@${rest}`
+}
+
+function countHunkLines(lines: readonly string[]) {
+  let oldCount = 0
+  let newCount = 0
+  for (const line of lines) {
+    const prefix = line[0]
+    if (prefix === " ") {
+      oldCount++
+      newCount++
+    } else if (prefix === "-") {
+      oldCount++
+    } else if (prefix === "+") {
+      newCount++
+    }
+  }
+  return { old: oldCount, new: newCount }
+}
+
+/** Display rows of a patch, starting at its first hunk header. */
+export function patchRows(patch: string, unified = false) {
+  const start = patch.search(/^@@ /m)
+  return start === -1 ? 0 : splitRows(patch.slice(start), unified)
+}
+
+function splitRows(hunk: string, unified = false) {
   const lines = hunk.replace(/\n$/, "").split("\n").slice(1)
+  // Unified renders every context/added/removed line on its own row. Split
+  // pairs a change block, so it only occupies max(additions, deletions) rows.
+  if (unified) {
+    return lines.filter((line) =>
+      line.startsWith(" ") || line.startsWith("+") || line.startsWith("-")).length
+  }
   let rows = 0
   let index = 0
   while (index < lines.length) {

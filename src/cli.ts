@@ -38,6 +38,8 @@ export function parseArguments(argv: readonly string[]): CliArguments {
   let single: boolean | undefined
   let scrollLines: number | undefined
   let scrollWheel: number | undefined
+  let commentsClipboard: boolean | undefined
+  let commentsStdout: boolean | undefined
   let open: string | undefined
   let noSave = false
   let saved = false
@@ -79,6 +81,22 @@ export function parseArguments(argv: readonly string[]): CliArguments {
     }
     if (argument === "--no-save") {
       noSave = true
+      continue
+    }
+    if (argument === "--comments-clipboard") {
+      commentsClipboard = true
+      continue
+    }
+    if (argument === "--no-comments-clipboard") {
+      commentsClipboard = false
+      continue
+    }
+    if (argument === "--comments-stdout") {
+      commentsStdout = true
+      continue
+    }
+    if (argument === "--no-comments-stdout") {
+      commentsStdout = false
       continue
     }
     const [flag, inline] = argument.split("=", 2)
@@ -136,6 +154,8 @@ export function parseArguments(argv: readonly string[]): CliArguments {
       ...(single === undefined ? {} : { single }),
       ...(scrollLines === undefined ? {} : { scrollLines }),
       ...(scrollWheel === undefined ? {} : { scrollWheel }),
+      ...(commentsClipboard === undefined ? {} : { commentsClipboard }),
+      ...(commentsStdout === undefined ? {} : { commentsStdout }),
     },
   }
 }
@@ -176,6 +196,12 @@ Saved reviews:
   --list-saved               List saved reviews
   --open <name|id>           Open a saved review snapshot
 
+Comments:
+  --comments-clipboard       Copy exported comments on exit
+  --no-comments-clipboard    Do not copy comments on exit
+  --comments-stdout          Print exported comments to stdout on exit
+  --no-comments-stdout       Do not print comments to stdout
+
 Display:
   --theme <name>             Color theme (default: config or opencode2)
   --mode <mode>              dark or light (default: config or dark)
@@ -199,10 +225,12 @@ Config:
 Keys (OpenCode):
   j/k scroll  [/] hunks  n/p files  b tree  s single  v view
   d source  t/T theme  m reviewed  ctrl+s save  r saved  ? help
-  q/Esc close
+  C comment  c comments  e export  q/Esc close
 
 Keys (Vim):
   h/j/k/l cursor  0/^/$ line  gg/G start/end  [/] hunks  }/{ files
   v/V visual  y copy  / ? search  n/N match  : command  :diff view
+  C comment  c comments  e export  :comment/:export
+  :export-clipboard copy  :export-stdout print and close
   b/s/d/t/T/m/r keep their OpenCode actions  q close  Esc cancel
 `

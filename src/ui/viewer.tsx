@@ -23,6 +23,8 @@ import {
 } from "solid-js"
 import {
   SOURCE_LABELS,
+  type Comment,
+  type CommentAnchor,
   type DiffFile,
   type DiffMode,
   type DiffProvider,
@@ -34,6 +36,20 @@ import { filetype } from "../util/filetype"
 import type { Keymap } from "./keymap"
 import { createVimController, type VimController } from "./vim/controller"
 import { VimPromptBar, vimStatusText } from "./vim/view"
+import { COMMENT_BODY_KEY, commentLabel, commentPreview, formatComments, lineRange, parseCommentTemplate } from "../comment/format"
+import { EXPORT_TARGETS, type ExportTarget } from "../comment/export"
+import {
+  anchorFromLines,
+  anchorRange,
+  cardCut,
+  findExact,
+  findOverlap,
+  indicatorRows,
+  sameAnchor,
+} from "../comment/anchor"
+import { CommentCard, type CommentInput } from "./comment-card"
+import { applySelection, gutterLineAt, positionAt, selectionCursorRange, type VimSelection } from "./diff-document"
+import type { PatchCardPlacement, PatchIndicators } from "./patch-diff"
 import {
   allExpandedFileTreeDirectories,
   buildFileTree,
@@ -53,6 +69,7 @@ import { useSyntax, useTheme, useThemeControls } from "./theme"
 
 const MIN_SPLIT_WIDTH = 100
 const COMPACT_MAX_WIDTH = 87
+const COMMENT_NEW_LINES_ONLY = "Comments can only be attached to lines in the new file."
 // Low-alpha tints keep the patch header states subtle: several themes use the
 // raw accent as their focused surface, which is too bright for a wide header.
 const SELECTED_HEADER_TINT = 0.12
@@ -68,6 +85,22 @@ type DialogState =
   | { type: "save" }
   | { type: "saved" }
   | { type: "delete"; id: string; name: string }
+  | { type: "comments" }
+  | { type: "export" }
+  | { type: "exportFile" }
+  | { type: "exit" }
+  | { type: "commentDelete"; id: string }
+  | { type: "commentMenu"; id: string }
+
+type CommentCardState =
+  | { type: "view"; id: string; anchor: CommentAnchor }
+  | {
+      type: "edit"
+      id?: string
+      anchor: CommentAnchor
+      fields: Record<string, string>
+      error?: string
+    }
 
 export type ViewerPreferences = {
   readonly keymap?: Keymap
@@ -76,6 +109,7 @@ export type ViewerPreferences = {
   readonly view?: "auto" | "split" | "unified"
   readonly scrollLines?: number
   readonly scrollWheel?: number
+  readonly exportTarget?: ExportTarget
 }
 
 export type OpenSnapshot = {
@@ -86,6 +120,7 @@ export type OpenSnapshot = {
   readonly source?: string
   readonly base?: string
   readonly detail?: string
+  readonly comments?: readonly Comment[]
   readonly opened?: boolean
 }
 
@@ -97,6 +132,11 @@ export function DiffViewer(props: {
   workspace?: string
   snapshot?: OpenSnapshot
   clipboard?: ClipboardPort
+  commentFormat?: string
+  commentsClipboardOnExit?: boolean
+  exportComments?: (path: string, markdown: string) => Promise<string>
+  onCommentsExport?: (markdown: string) => void
+  onStdoutExport?: (markdown: string) => void
   onClose: () => void
 }) {
   const theme = useTheme()
@@ -137,6 +177,17 @@ export function DiffViewer(props: {
   const [selectedFile, setSelectedFile] = createSignal<number>()
   const [reviewed, setReviewed] = createSignal<ReadonlySet<string>>(new Set(props.snapshot?.reviewed ?? []))
   const [currentSaved, setCurrentSaved] = createSignal<OpenSnapshot | undefined>(props.snapshot)
+  const [comments, setComments] = createSignal<readonly Comment[]>(props.snapshot?.comments ?? [])
+  const [commentCard, setCommentCard] = createSignal<CommentCardState>()
+  const [commentSelecting, setCommentSelecting] = createSignal(false)
+  const [commentDrag, setCommentDrag] = createSignal<{ anchor: number; focus: number }>()
+  const [exportPath, setExportPath] = createSignal("comments.md")
+  const [exportError, setExportError] = createSignal<string>()
+  const [exportTarget, setExportTarget] = createSignal<ExportTarget>(props.preferences?.exportTarget ?? "file")
+  const commentInputs = new Map<string, CommentInput>()
+  const commentTemplate = createMemo(() => parseCommentTemplate(props.commentFormat))
+  let pendingAction: (() => void) | undefined
+  let commentDragAnchor: number | undefined
   const [snapshotName, setSnapshotName] = createSignal("")
   const [saveError, setSaveError] = createSignal<string>()
   const [savedItems, setSavedItems] = createSignal<readonly SnapshotSummary[]>([])
@@ -168,6 +219,7 @@ export function DiffViewer(props: {
   const patchNodes = new Map<number, BoxRenderable>()
   const patchDiffs = new Map<number, PatchDiffRef>()
   let scroll: ScrollBoxRenderable | undefined
+  const commentRenderContext = { renderer, scroll: () => scroll, patches: patchDiffs, view }
   // Reactive mirror of scroll.scrollTop so the tree highlight follows scrolling.
   const [scrollTop, setScrollTop] = createSignal(0, { equals: false })
   // Programmatic scrolls and layout reflows must not count as user scrolling.
@@ -230,6 +282,30 @@ export function DiffViewer(props: {
   onCleanup(() => clearTimeout(progressTimer))
   onCleanup(() => clearTimeout(reflowTimer))
   onCleanup(() => clearTimeout(toastTimer))
+
+  // Comments on an open saved review are written back like review progress.
+  let commentsTimer: ReturnType<typeof setTimeout> | undefined
+  let commentsQueue: Promise<void> = Promise.resolve()
+  createEffect(() => {
+    const current = currentSaved()
+    const list = comments()
+    const port = props.snapshots
+    if (!current || !port || port.writable === false || !port.updateComments) return
+    clearTimeout(commentsTimer)
+    commentsTimer = setTimeout(() => {
+      commentsQueue = commentsQueue
+        .then(() => port.updateComments!(current.id, list))
+        .catch(() => {})
+    }, 150)
+  })
+  onCleanup(() => clearTimeout(commentsTimer))
+
+  let warnedTemplate = false
+  createEffect(() => {
+    if (warnedTemplate || !commentTemplate().missingBody) return
+    warnedTemplate = true
+    showNotice("comment_format.md needs {{COMMENT}}; using the default template.")
+  })
 
   function currentFileIndex(): number | undefined {
     const selected = selectedFile()
@@ -360,6 +436,7 @@ export function DiffViewer(props: {
       else next.add(file.file)
       return next
     })
+    if (!wasReviewed && commentCard()?.anchor.file === file.file) closeCommentCard()
     if (single() && !wasReviewed) {
       const next = movePatchFileIndex(fileIndexes(), fileIndex, 1)
       if (next !== fileIndex) scrollToFile(next)
@@ -393,6 +470,7 @@ export function DiffViewer(props: {
 
   function copySelection(selection: Selection) {
     if (keymap() !== "opencode") return
+    if (commentSelecting()) return
     // A plain click creates an empty "cell" selection; only a real drag has text.
     if (selection.isStart && selection.behavior === "cell") return
     const text = selection.getSelectedText()
@@ -404,6 +482,442 @@ export function DiffViewer(props: {
 
   renderer.on("selection", copySelection)
   onCleanup(() => renderer.off("selection", copySelection))
+
+  function exportMarkdown() {
+    return formatComments(commentTemplate(), comments(), {
+      source: sourceLabel(),
+      base: base() ?? diff()?.base,
+      detail: detail(),
+      fileOrder: files().map((file) => file.file),
+    })
+  }
+
+  function openCommentList() {
+    if (comments().length === 0) {
+      showNotice("No comments yet. Press C to add one.")
+      return
+    }
+    setDialogIndex(0)
+    setQuery("")
+    setDialog({ type: "comments" })
+  }
+
+  function ensureComments() {
+    if (comments().length > 0) return true
+    showNotice("There are no comments to export.")
+    return false
+  }
+
+  function rememberExportTarget(target: ExportTarget) {
+    setExportTarget(target)
+    props.onPreferencesChange?.({ exportTarget: target })
+  }
+
+  function openExport(path?: string) {
+    if (!ensureComments()) return
+    setExportError(undefined)
+    if (path !== undefined) {
+      rememberExportTarget("file")
+      setExportPath(path)
+      setDialog({ type: "exportFile" })
+      return
+    }
+    setDialogIndex(EXPORT_TARGETS.indexOf(exportTarget()))
+    setDialog({ type: "export" })
+  }
+
+  async function submitFileExport() {
+    const port = props.exportComments
+    if (!port) {
+      setExportError("Export is unavailable.")
+      return
+    }
+    try {
+      const resolved = await port(exportPath().trim() || "comments.md", exportMarkdown())
+      closeDialog()
+      showNotice(`Exported to ${resolved}`)
+      runPending()
+    } catch (error) {
+      setExportError(errorMessage(error))
+    }
+  }
+
+  async function exportToClipboard() {
+    if (!ensureComments()) return
+    rememberExportTarget("clipboard")
+    closeDialog()
+    const copied = await copyText(exportMarkdown())
+      .catch(() => false)
+    showNotice(copied ? "Exported comments to the clipboard." : "Clipboard is unavailable.")
+  }
+
+  function exportToStdout() {
+    if (!ensureComments()) return
+    if (!props.onStdoutExport) {
+      showNotice("stdout export is unavailable.")
+      return
+    }
+    rememberExportTarget("stdout")
+    closeDialog()
+    props.onStdoutExport(exportMarkdown())
+    flushSavedComments()
+  }
+
+  function flushSavedComments() {
+    const current = currentSaved()
+    const port = props.snapshots
+    if (current && port?.updateComments && port.writable !== false) {
+      clearTimeout(commentsTimer)
+      void port.updateComments(current.id, comments()).catch(() => {}).finally(() => props.onClose())
+      return
+    }
+    props.onClose()
+  }
+
+  function exportOptions() {
+    return [
+      {
+        title: "File export",
+        description: "Write Markdown in the workspace",
+        select: () => {
+          rememberExportTarget("file")
+          setExportError(undefined)
+          setDialog({ type: "exportFile" })
+        },
+      },
+      {
+        title: "Clipboard",
+        description: "Copy Markdown to the system clipboard",
+        select: () => void exportToClipboard(),
+      },
+      {
+        title: "Stdout",
+        description: "Print Markdown after closing",
+        select: () => exportToStdout(),
+      },
+    ]
+  }
+
+  function runPending() {
+    const action = pendingAction
+    pendingAction = undefined
+    action?.()
+  }
+
+  function requestClose() {
+    if (comments().length > 0 && !currentSaved()) {
+      pendingAction = finishClose
+      setDialogIndex(0)
+      setDialog({ type: "exit" })
+      return
+    }
+    finishClose()
+  }
+
+  function finishClose(exportComments = true) {
+    const markdown = comments().length > 0 ? exportMarkdown() : undefined
+    if (markdown !== undefined && exportComments) props.onCommentsExport?.(markdown)
+    const close = () => {
+      if (markdown !== undefined && props.commentsClipboardOnExit) {
+        void copyText(markdown).finally(() => props.onClose())
+        return
+      }
+      props.onClose()
+    }
+    const current = currentSaved()
+    const port = props.snapshots
+    if (current && port?.updateComments && port.writable !== false) {
+      // Flush the debounced write before the renderer goes away.
+      clearTimeout(commentsTimer)
+      void port.updateComments(current.id, comments()).catch(() => {}).finally(close)
+      return
+    }
+    close()
+  }
+
+  function exitOptions() {
+    return [
+      {
+        title: "Save review",
+        description: "Store comments with the diff",
+        select: () => {
+          if (!props.snapshots || props.snapshots.writable === false) {
+            showNotice("Saving is unavailable.")
+            return
+          }
+          closeDialog()
+          // Saving stores the review; it is not an export-on-exit.
+          if (pendingAction === finishClose) pendingAction = () => finishClose(false)
+          openSaveDialog()
+        },
+      },
+      {
+        title: "Export",
+        description: "Write comments to a Markdown file",
+        select: () => {
+          closeDialog()
+          openExport()
+        },
+      },
+      {
+        title: "Discard",
+        description: "Drop the comments and continue",
+        select: () => {
+          setComments([])
+          closeDialog()
+          if (pendingAction) runPending()
+          else finishClose()
+        },
+      },
+      {
+        title: "Cancel",
+        description: "Keep editing",
+        select: () => {
+          pendingAction = undefined
+          closeDialog()
+        },
+      },
+    ]
+  }
+
+  function focusCommentFile(anchor: CommentAnchor) {
+    const fileIndex = files().findIndex((file) => file.file === anchor.file)
+    if (fileIndex === -1) {
+      showNotice("The commented file is not in this diff.")
+      return false
+    }
+    if (reviewed().has(anchor.file)) {
+      setReviewed((current) => {
+        const next = new Set(current)
+        next.delete(anchor.file)
+        return next
+      })
+      showNotice("Unmarked the reviewed file to show its comment.")
+    }
+    if (single() && activeFileIndex() !== fileIndex) scrollToFile(fileIndex)
+    return true
+  }
+
+  function openCommentView(comment: Comment) {
+    if (!focusCommentFile(comment.anchor)) return
+    clearCommentSelection()
+    commentInputs.clear()
+    setCommentCard({ type: "view", id: comment.id, anchor: comment.anchor })
+  }
+
+  function openComment(anchor: CommentAnchor) {
+    if (!focusCommentFile(anchor)) return
+    clearCommentSelection()
+    const exact = findExact(comments(), anchor)
+    if (exact) {
+      openCommentView(exact)
+      return
+    }
+    const overlap = findOverlap(comments(), anchor)
+    if (overlap) {
+      showNotice("Comments cannot overlap; opened the existing comment.")
+      openCommentView(overlap)
+      return
+    }
+    commentInputs.clear()
+    setCommentCard({ type: "edit", anchor, fields: { [COMMENT_BODY_KEY]: "" } })
+  }
+
+  function toggleCommentExpansion(comment: Comment) {
+    const current = commentCard()
+    if (current?.type === "edit" && current.id === comment.id) return
+    if (current?.type === "view" && current.id === comment.id) {
+      closeCommentCard()
+      return
+    }
+    openCommentView(comment)
+  }
+
+  function editCommentCard() {
+    const current = commentCard()
+    if (!current || current.type === "edit") return
+    const comment = comments().find((value) => value.id === current.id)
+    if (!comment) {
+      setCommentCard(undefined)
+      return
+    }
+    commentInputs.clear()
+    setCommentCard({ type: "edit", id: comment.id, anchor: comment.anchor, fields: { ...comment.fields } })
+  }
+
+  function closeCommentCard() {
+    setCommentCard(undefined)
+    commentInputs.clear()
+  }
+
+  function cycleCommentInput(direction: number) {
+    const order = [...commentTemplate().fields, COMMENT_BODY_KEY]
+    const current = order.findIndex((key) => commentInputs.get(key)?.focused)
+    const next = ((current === -1 ? 0 : current + direction) % order.length + order.length) % order.length
+    commentInputs.get(order[next]!)?.focus()
+  }
+
+  function updateCommentField(key: string, value: string) {
+    setCommentCard((current) => current?.type === "edit"
+      ? { ...current, fields: { ...current.fields, [key]: value }, error: undefined }
+      : current)
+  }
+
+  function saveCommentCard() {
+    const current = commentCard()
+    if (!current || current.type !== "edit") return
+    const now = new Date().toISOString()
+    const fields = { ...current.fields }
+    if (typeof fields[COMMENT_BODY_KEY] !== "string") fields[COMMENT_BODY_KEY] = ""
+    if (current.id) {
+      setComments((list) => list.map((comment) => comment.id === current.id
+        ? { ...comment, fields, updatedAt: now }
+        : comment))
+      commentInputs.clear()
+      setCommentCard({ type: "view", id: current.id, anchor: current.anchor })
+    } else {
+      const comment: Comment = {
+        id: crypto.randomUUID(),
+        anchor: current.anchor,
+        fields,
+        createdAt: now,
+        updatedAt: now,
+      }
+      setComments((list) => [...list, comment])
+      commentInputs.clear()
+      // A new comment stays expanded until the user collapses it.
+      setCommentCard({ type: "view", id: comment.id, anchor: comment.anchor })
+    }
+  }
+
+  function deleteComment(id: string) {
+    setComments((list) => list.filter((comment) => comment.id !== id))
+    closeCommentCard()
+  }
+
+  function commentSelectionFromVim(selection: VimSelection) {
+    const range = selectionCursorRange(selection)
+    const anchor = anchorFromLines(vim.document(), visibleFiles(), range.start.line, range.end.line)
+    if (!anchor) {
+      showNotice(COMMENT_NEW_LINES_ONLY)
+      return
+    }
+    openComment(anchor)
+  }
+
+  function clearCommentSelection() {
+    setCommentSelecting(false)
+    setCommentDrag(undefined)
+    commentDragAnchor = undefined
+    if (!renderer.isDestroyed) renderer.clearSelection()
+  }
+
+  function commentLineAt(x: number, y: number) {
+    return positionAt(commentRenderContext, vim.document(), x, y)?.line
+  }
+
+  function commentAtLine(lineIndex: number | undefined) {
+    if (lineIndex === undefined) return
+    const line = vim.document().lines[lineIndex]
+    if (!line) return
+    const entry = visibleFiles().find((value) => value.fileIndex === line.fileIndex)
+    if (!entry) return
+    // Anchors use new-file line numbers, so removed-only rows never match.
+    const value = line.newLine
+    if (value === undefined) return
+    return comments().find((comment) =>
+      comment.anchor.file === entry.file.file
+      && comment.anchor.hunkIndex === line.hunkIndex
+      && comment.anchor.startLine <= value
+      && value <= comment.anchor.endLine)
+  }
+
+  function commentAtScreen(x: number, y: number) {
+    return commentAtLine(commentLineAt(x, y))
+  }
+
+  function commentMenuOptions(id: string) {
+    const comment = comments().find((value) => value.id === id)
+    return [
+      {
+        title: "Show comment",
+        description: "Open the comment card",
+        select: () => {
+          closeDialog()
+          if (comment) openCommentView(comment)
+        },
+      },
+      {
+        title: "Delete",
+        description: "Remove this comment",
+        select: () => {
+          setDialogIndex(0)
+          setDialog({ type: "commentDelete", id })
+        },
+      },
+    ]
+  }
+
+  function startCommentDrag(x: number, y: number) {
+    const line = commentLineAt(x, y)
+    if (line === undefined) return
+    commentDragAnchor = line
+    setCommentDrag({ anchor: line, focus: line })
+    paintCommentDrag()
+  }
+
+  function updateCommentDrag(x: number, y: number) {
+    const line = commentLineAt(x, y)
+    if (line === undefined || commentDragAnchor === undefined) return
+    setCommentDrag({ anchor: commentDragAnchor, focus: line })
+    paintCommentDrag()
+  }
+
+  function paintCommentDrag() {
+    const drag = commentDrag()
+    if (!drag) return
+    const document = vim.document()
+    const anchorLine = document.lines[drag.anchor]
+    if (!anchorLine) return
+    let focus = drag.focus
+    const step = focus >= drag.anchor ? -1 : 1
+    while (focus !== drag.anchor) {
+      const line = document.lines[focus]
+      if (line && line.fileIndex === anchorLine.fileIndex && line.hunkIndex === anchorLine.hunkIndex) break
+      focus += step
+    }
+    const start = Math.min(drag.anchor, focus)
+    const end = Math.max(drag.anchor, focus)
+    // Unified layout can only draw one contiguous screen selection, so removed
+    // rows would be highlighted too. Paint the new-file rows instead.
+    if (view() === "unified") {
+      if (!renderer.isDestroyed) renderer.clearSelection()
+      return
+    }
+    applySelection(commentRenderContext, document,
+      { line: start, column: 0 }, { line: end, column: 0 }, true)
+  }
+
+  function confirmCommentSelection() {
+    const current = commentDrag()
+    if (!current) {
+      showNotice("Select one or more lines first.")
+      return
+    }
+    const anchor = anchorFromLines(vim.document(), visibleFiles(), current.anchor, current.focus)
+    clearCommentSelection()
+    if (anchor) openComment(anchor)
+    else showNotice(COMMENT_NEW_LINES_ONLY)
+  }
+
+  function startCommentMode() {
+    closeDialog()
+    closeCommentCard()
+    setCommentSelecting(true)
+    setCommentDrag(undefined)
+    commentDragAnchor = undefined
+    showNotice("Drag to select lines, then press Enter.")
+  }
 
   function openSaveDialog(name?: string) {
     const port = props.snapshots
@@ -440,6 +954,7 @@ export function DiffViewer(props: {
         detail: opened ? current.detail : detail(),
         files: currentFiles,
         reviewed: [...reviewed()],
+        comments: comments(),
       })
       setCurrentSaved({
         id: saved.id,
@@ -454,6 +969,7 @@ export function DiffViewer(props: {
       savedSignature = reviewSignature()
       closeDialog()
       showNotice(`Saved “${saved.name}”`)
+      if (pendingAction) runPending()
     } catch (error) {
       setSaveError(errorMessage(error))
     }
@@ -504,6 +1020,7 @@ export function DiffViewer(props: {
         opened: true,
       })
       setReviewed(new Set(opened.summary.reviewed))
+      setComments(opened.comments ?? [])
       savedSignature = `saved\u0000${opened.summary.id}`
       closeDialog()
       showNotice(`Opened “${opened.summary.name}”`)
@@ -526,6 +1043,7 @@ export function DiffViewer(props: {
   }
 
   function openDialog(state: DialogState) {
+    closeCommentCard()
     setDialogIndex(0)
     setQuery("")
     setDialog(state)
@@ -556,14 +1074,34 @@ export function DiffViewer(props: {
     return [mode(), base() ?? "", detail() ?? ""].join("\u0000")
   }
 
+  function changeDiff(action: () => void) {
+    const apply = () => {
+      closeCommentCard()
+      clearCommentSelection()
+      setComments([])
+      action()
+    }
+    if (comments().length > 0 && !currentSaved()) {
+      pendingAction = apply
+      setDialogIndex(0)
+      setDialog({ type: "exit" })
+      return
+    }
+    apply()
+  }
+
   function selectSource(value: DiffMode) {
-    setMode(value)
-    closeDialog()
+    changeDiff(() => {
+      setMode(value)
+      closeDialog()
+    })
   }
 
   function selectBase(value: string) {
-    setBase(value)
-    closeDialog()
+    changeDiff(() => {
+      setBase(value)
+      closeDialog()
+    })
   }
 
   function sourceOptions() {
@@ -677,7 +1215,7 @@ export function DiffViewer(props: {
     reviewed,
     sourceModes: () => activeProvider().modes,
     actions: {
-      close: props.onClose,
+      close: requestClose,
       toggleDiff,
       toggleTree,
       toggleSingle,
@@ -688,6 +1226,11 @@ export function DiffViewer(props: {
       openSave: openSaveDialog,
       openSaved: openSavedReviews,
       openHelp,
+      commentList: openCommentList,
+      commentSelection: commentSelectionFromVim,
+      exportComments: openExport,
+      exportClipboard: () => void exportToClipboard(),
+      exportStdout: exportToStdout,
       cycleTheme: (step) => themeControls.cycleTheme(step),
       setTheme: (name) => themeControls.setTheme(name),
       markReviewed: markCurrentFile,
@@ -698,13 +1241,128 @@ export function DiffViewer(props: {
   })
   vimApi = vim
 
+  const sortedComments = createMemo(() => {
+    const order = files().map((file) => file.file)
+    const rank = (file: string) => {
+      const index = order.indexOf(file)
+      return index === -1 ? order.length : index
+    }
+    return [...comments()].sort((left, right) =>
+      rank(left.anchor.file) - rank(right.anchor.file)
+      || left.anchor.startLine - right.anchor.startLine
+      || left.anchor.endLine - right.anchor.endLine
+      || left.createdAt.localeCompare(right.createdAt))
+  })
+
+  const activeCommentAnchor = createMemo(() => commentCard()?.anchor, undefined, {
+    equals: (left, right) => left === undefined && right === undefined
+      || (left !== undefined && right !== undefined && sameAnchor(left, right)),
+  })
+
+  const commentIndicators = createMemo(() => {
+    const result = new Map<number, PatchIndicators>()
+    const anchors = comments().map((comment) => comment.anchor)
+    const active = activeCommentAnchor()
+    if (active) anchors.push(active)
+    if (anchors.length === 0) return result
+    const document = vim.document()
+    for (const entry of visibleFiles()) {
+      const unified = entry.file.status === "modified" ? view() === "unified" : true
+      const rows = new Map<number, number[]>()
+      for (const anchor of anchors) {
+        if (anchor.file !== entry.file.file) continue
+        const indicator = indicatorRows(document, entry.fileIndex, anchor, unified)
+        if (!indicator) continue
+        const list = rows.get(indicator.hunkIndex) ?? []
+        list.push(...indicator.rows)
+        rows.set(indicator.hunkIndex, list)
+      }
+      if (rows.size === 0) continue
+      for (const [hunkIndex, values] of rows) rows.set(hunkIndex, [...new Set(values)].sort((a, b) => a - b))
+      result.set(entry.fileIndex, {
+        gutter: theme.text.action.primary.base,
+        content: tint(theme.diff.background.context, theme.text.action.primary.base, 0.14),
+        rows,
+      })
+    }
+    return result
+  })
+
+  /**
+   * Highlight for an active comment selection in unified layout. Native
+   * selection spans every row between its endpoints, which would include
+   * removed lines; only context and added rows belong to the new file. Plain
+   * VISUAL keeps the native selection so removed rows stay selectable.
+   */
+  const commentSelection = createMemo(() => {
+    const result = new Map<number, PatchIndicators>()
+    if (view() !== "unified") return result
+    const range = (() => {
+      if (keymap() === "vim") {
+        if (!vim.commentSelecting()) return
+        const selection = vim.selection()
+        return selection ? selectionCursorRange(selection) : undefined
+      }
+      if (!commentSelecting()) return
+      const drag = commentDrag()
+      if (!drag) return
+      return { start: { line: Math.min(drag.anchor, drag.focus) }, end: { line: Math.max(drag.anchor, drag.focus) } }
+    })()
+    if (!range) return result
+    const document = vim.document()
+    const first = document.lines[range.start.line]
+    if (!first) return result
+    const rows = new Map<number, number[]>()
+    for (let index = range.start.line; index <= range.end.line; index++) {
+      const line = document.lines[index]
+      if (!line || line.fileIndex !== first.fileIndex || line.hunkIndex !== first.hunkIndex) break
+      if (line.newLine === undefined) continue
+      const list = rows.get(line.hunkIndex) ?? []
+      list.push(line.row)
+      rows.set(line.hunkIndex, list)
+    }
+    if (rows.size === 0) return result
+    for (const [hunkIndex, values] of rows) rows.set(hunkIndex, [...new Set(values)].sort((a, b) => a - b))
+    result.set(first.fileIndex, {
+      gutter: theme.text.action.primary.selected,
+      content: tint(theme.diff.background.context, theme.text.action.primary.selected, 0.4),
+      rows,
+    })
+    return result
+  })
+
+  const cardPlacement = createMemo(() => {
+    const current = commentCard()
+    if (!current) return
+    const entry = visibleFiles().find((value) => value.file.file === current.anchor.file)
+    if (!entry) return
+    const document = vim.document()
+    const range = anchorRange(document, entry.fileIndex, current.anchor)
+    if (!range) return
+    const last = document.lines[range.last]
+    if (!last) return
+    return {
+      fileIndex: entry.fileIndex,
+      placement: {
+        hunkIndex: last.hunkIndex,
+        contentBefore: cardCut(document, last,
+          entry.file.status === "modified" ? view() === "unified" : true),
+        render: () => <ActiveCommentCard />,
+      } as PatchCardPlacement,
+    }
+  }, undefined, {
+    equals: (left, right) => left?.fileIndex === right?.fileIndex
+      && left?.placement.hunkIndex === right?.placement.hunkIndex
+      && left?.placement.contentBefore === right?.placement.contentBefore,
+  })
+
   createEffect(() => {
     if (keymap() === "vim") untrack(() => vim.activate())
     else untrack(() => vim.deactivate())
   })
 
   createEffect(() => {
-    if (dialog()) untrack(() => vim.suspend())
+    if (dialog() || commentCard()) untrack(() => vim.suspend())
     else untrack(() => vim.resume())
   })
 
@@ -720,15 +1378,230 @@ export function DiffViewer(props: {
   })
 
   useKeyboard((event) => {
+    const currentCard = commentCard()
+    if (currentCard) {
+      if (currentCard.type === "edit") {
+        if (event.name === "escape") {
+          event.preventDefault()
+          closeCommentCard()
+          return
+        }
+        if (event.name === "return" && (event.ctrl || event.option)) {
+          event.preventDefault()
+          saveCommentCard()
+          return
+        }
+        if (event.name === "tab") {
+          event.preventDefault()
+          cycleCommentInput(event.shift ? -1 : 1)
+          return
+        }
+        return
+      }
+      if (event.name === "escape") {
+        event.preventDefault()
+        closeCommentCard()
+        return
+      }
+      if (event.name === "return") {
+        event.preventDefault()
+        editCommentCard()
+        return
+      }
+      if (event.name === "down" || event.name === "j") {
+        event.preventDefault()
+        scrollByLines(1)
+        return
+      }
+      if (event.name === "up" || event.name === "k") {
+        event.preventDefault()
+        scrollByLines(-1)
+        return
+      }
+      if (event.name === "q" || (event.name === "c" && event.ctrl)) {
+        event.preventDefault()
+        closeCommentCard()
+        requestClose()
+        return
+      }
+      if ((event.name === "s" && (event.ctrl || event.shift)) || event.name === "S") {
+        event.preventDefault()
+        closeCommentCard()
+        openSaveDialog()
+        return
+      }
+      if (event.name === "e" && !event.ctrl && !event.meta && !event.option && !event.shift) {
+        event.preventDefault()
+        closeCommentCard()
+        openExport()
+        return
+      }
+      if (event.name === "c" && !event.ctrl && !event.meta && !event.option && !event.shift) {
+        event.preventDefault()
+        closeCommentCard()
+        openCommentList()
+        return
+      }
+      if (event.name === "?") {
+        event.preventDefault()
+        closeCommentCard()
+        openHelp()
+        return
+      }
+      // Viewing is non-modal: collapse so the next keystroke acts normally.
+      closeCommentCard()
+      return
+    }
+    if (commentSelecting()) {
+      if (event.name === "escape") {
+        event.preventDefault()
+        clearCommentSelection()
+        return
+      }
+      if (event.name === "return") {
+        event.preventDefault()
+        confirmCommentSelection()
+        return
+      }
+      return
+    }
     const currentDialog = dialog()
     if (currentDialog) {
+      if (event.name === "escape" && currentDialog.type === "exportFile") {
+        event.preventDefault()
+        setDialogIndex(EXPORT_TARGETS.indexOf(exportTarget()))
+        setDialog({ type: "export" })
+        return
+      }
       const textInput = currentDialog.type === "base" || currentDialog.type === "save"
+        || currentDialog.type === "exportFile"
       if (event.name === "escape" || event.name === "q" && !textInput || (event.name === "c" && event.ctrl)) {
         event.preventDefault()
+        if (currentDialog.type === "exit" || currentDialog.type === "save"
+          || currentDialog.type === "export" || currentDialog.type === "exportFile") pendingAction = undefined
         closeDialog()
         return
       }
       if (currentDialog.type === "image") return
+      if (currentDialog.type === "comments") {
+        const items = sortedComments()
+        if (event.name === "down" || event.name === "j") {
+          event.preventDefault()
+          setDialogIndex((index) => Math.min(Math.max(0, items.length - 1), index + 1))
+          return
+        }
+        if (event.name === "up" || event.name === "k") {
+          event.preventDefault()
+          setDialogIndex((index) => Math.max(0, index - 1))
+          return
+        }
+        if (event.name === "e" && !event.ctrl) {
+          event.preventDefault()
+          const item = items[dialogIndex()]
+          if (item) {
+            closeDialog()
+            openCommentView(item)
+            editCommentCard()
+          }
+          return
+        }
+        if (event.name === "d" && !event.ctrl) {
+          event.preventDefault()
+          const item = items[dialogIndex()]
+          if (item) {
+            setDialogIndex(0)
+            setDialog({ type: "commentDelete", id: item.id })
+          }
+          return
+        }
+        if (event.name === "return") {
+          event.preventDefault()
+          const item = items[dialogIndex()]
+          if (item) {
+            closeDialog()
+            openCommentView(item)
+          }
+        }
+        return
+      }
+      if (currentDialog.type === "commentDelete") {
+        if (event.name === "down" || event.name === "j" || event.name === "up" || event.name === "k") {
+          event.preventDefault()
+          setDialogIndex((index) => index === 0 ? 1 : 0)
+          return
+        }
+        if (event.name === "return") {
+          event.preventDefault()
+          if (dialogIndex() === 0) {
+            deleteComment(currentDialog.id)
+            closeDialog()
+          } else {
+            closeDialog()
+          }
+        }
+        return
+      }
+      if (currentDialog.type === "commentMenu") {
+        const options = commentMenuOptions(currentDialog.id)
+        if (event.name === "down" || event.name === "j") {
+          event.preventDefault()
+          setDialogIndex((index) => Math.min(options.length - 1, index + 1))
+          return
+        }
+        if (event.name === "up" || event.name === "k") {
+          event.preventDefault()
+          setDialogIndex((index) => Math.max(0, index - 1))
+          return
+        }
+        if (event.name === "return") {
+          event.preventDefault()
+          options[dialogIndex()]?.select()
+        }
+        return
+      }
+      if (currentDialog.type === "export") {
+        const options = exportOptions()
+        if (event.name === "down" || event.name === "j") {
+          event.preventDefault()
+          setDialogIndex((index) => Math.min(options.length - 1, index + 1))
+          return
+        }
+        if (event.name === "up" || event.name === "k") {
+          event.preventDefault()
+          setDialogIndex((index) => Math.max(0, index - 1))
+          return
+        }
+        if (event.name === "return") {
+          event.preventDefault()
+          options[dialogIndex()]?.select()
+        }
+        return
+      }
+      if (currentDialog.type === "exportFile") {
+        if (event.name === "return") {
+          event.preventDefault()
+          void submitFileExport()
+        }
+        return
+      }
+      if (currentDialog.type === "exit") {
+        const options = exitOptions()
+        if (event.name === "down" || event.name === "j") {
+          event.preventDefault()
+          setDialogIndex((index) => Math.min(options.length - 1, index + 1))
+          return
+        }
+        if (event.name === "up" || event.name === "k") {
+          event.preventDefault()
+          setDialogIndex((index) => Math.max(0, index - 1))
+          return
+        }
+        if (event.name === "return") {
+          event.preventDefault()
+          options[dialogIndex()]?.select()
+        }
+        return
+      }
       if (currentDialog.type === "help") {
         if (event.name === "return" || event.name === "?") {
           event.preventDefault()
@@ -823,11 +1696,26 @@ export function DiffViewer(props: {
     if (keymap() === "vim") {
       if (event.name === "c" && event.ctrl) {
         event.preventDefault()
-        props.onClose()
+        requestClose()
         return
       }
       const result = vim.handleKey(event)
       if (result === "handled") event.preventDefault()
+      return
+    }
+    if (event.name === "C" || (event.name === "c" && event.shift)) {
+      event.preventDefault()
+      startCommentMode()
+      return
+    }
+    if (event.name === "c" && !event.ctrl && !event.meta && !event.option) {
+      event.preventDefault()
+      openCommentList()
+      return
+    }
+    if (event.name === "e" && !event.ctrl && !event.meta && !event.option) {
+      event.preventDefault()
+      openExport()
       return
     }
     if (event.name === "s" && (event.ctrl || event.shift)) {
@@ -847,7 +1735,7 @@ export function DiffViewer(props: {
     }
     if (event.name === "escape" || event.name === "q" || (event.name === "c" && event.ctrl)) {
       event.preventDefault()
-      props.onClose()
+      requestClose()
       return
     }
     if (event.name === "down" || event.name === "j") {
@@ -950,6 +1838,42 @@ export function DiffViewer(props: {
     }
   })
 
+  function ActiveCommentCard() {
+    const view = () => {
+      const card = commentCard()
+      return card?.type === "view" ? card : undefined
+    }
+    const edit = () => {
+      const card = commentCard()
+      return card?.type === "edit" ? card : undefined
+    }
+    return <>
+      <Show when={view()}>{(current) =>
+        <CommentCard mode="view" fields={commentTemplate().fields}
+          values={comments().find((comment) => comment.id === current().id)?.fields ?? {}}
+          label={`${current().anchor.file}:L${lineRange(current().anchor.startLine, current().anchor.endLine)}`}
+          existing={false}
+          onChange={updateCommentField} onSave={saveCommentCard}
+          onDelete={() => {}} onCancel={closeCommentCard}
+          onEdit={editCommentCard} onClose={closeCommentCard} />}
+      </Show>
+      <Show when={edit()}>{(current) =>
+        <CommentCard mode="edit" fields={commentTemplate().fields}
+          values={current().fields}
+          label={`${current().anchor.file}:L${lineRange(current().anchor.startLine, current().anchor.endLine)}`}
+          existing={current().id !== undefined}
+          error={current().error}
+          registerInput={(key, element) => commentInputs.set(key, element)}
+          onChange={updateCommentField} onSave={saveCommentCard}
+          onDelete={() => {
+            const card = current()
+            if (card.id) deleteComment(card.id)
+          }}
+          onCancel={closeCommentCard} onEdit={editCommentCard} onClose={closeCommentCard} />}
+      </Show>
+    </>
+  }
+
   function Help() {
     return <text id="diff-help-shortcut" fg={theme.text.muted} selectable={false} wrapMode="none"
       onMouseUp={(event) => {
@@ -961,8 +1885,14 @@ export function DiffViewer(props: {
 
   function footerLabel() {
     const singleLabel = single() ? "Single" : ""
-    if (keymap() !== "vim") return [singleLabel, notice() || themeControls.label()].filter(Boolean).join("  ")
-    return [vimStatusText(vim.status()), singleLabel, notice() || themeControls.label()].filter(Boolean).join("  ")
+    const commentCount = comments().length > 0
+      ? `${comments().length} comment${comments().length === 1 ? "" : "s"}`
+      : ""
+    if (keymap() !== "vim") {
+      return [singleLabel, commentCount, notice() || themeControls.label()].filter(Boolean).join("  ")
+    }
+    return [vimStatusText(vim.status()), singleLabel, commentCount, notice() || themeControls.label()]
+      .filter(Boolean).join("  ")
   }
 
   function helpRows(): [string, string][] {
@@ -974,7 +1904,11 @@ export function DiffViewer(props: {
       ["n / N", "Next / previous match"], [":", "Command mode"],
       [":diff", "Split/unified"], ["b/s/d", "Tree/single/source"],
       ["t/T · m · r", "Theme · mark · saved reviews"], ["ctrl+s / S", "Save review"],
-      ["q / :q", "Close"], ["Esc", "Cancel pending or VISUAL"], [":help", "This help"],
+      ["C · :comment", "Comment selection"], ["c (VISUAL) · c", "Create comment · comment list"],
+      ["e", "Export (file / clipboard / stdout)"], ["q / :q", "Close"],
+      [":export-clipboard", "Copy comments to clipboard"],
+      [":export-stdout", "Print comments and close"],
+      ["Esc", "Cancel pending or VISUAL"], [":help", "This help"],
       ["click", "Select file (diff) · mark (header)"],
     ]
     return [
@@ -982,6 +1916,7 @@ export function DiffViewer(props: {
       ["gg/G, Home/End", "Start/end"], ["[/]", "Previous/next hunk"], ["n/p", "Previous/next file"],
       ["b", "Toggle file tree"], ["s", "Single file"], ["v", "Split/unified"], ["d", "Diff source"],
       ["m", "Mark reviewed"], ["ctrl+s / S", "Save review"], ["r", "Saved reviews"],
+      ["C / c", "Comment selection / list"], ["e", "Export comments"],
       ["t / T", "Next/previous theme"], ["q/Esc", "Close"],
       ["drag", "Copy selected text"], ["click", "Select file (diff) · mark (header)"],
     ]
@@ -1058,16 +1993,59 @@ export function DiffViewer(props: {
                         onCleanup(() => patchNodes.delete(entry.fileIndex))
                       }} onMouseOver={() => setHovered(true)} onMouseOut={() => setHovered(false)}
                         onMouseDown={(event) => {
-                          if (event.button === MouseButton.LEFT) patchMouseDown = { x: event.x, y: event.y }
+                          if (event.button === MouseButton.RIGHT) {
+                            const line = commentLineAt(event.x, event.y)
+                              ?? gutterLineAt(commentRenderContext, vim.document(), event.x, event.y)
+                            const comment = commentAtLine(line)
+                            if (!comment) return
+                            event.preventDefault()
+                            event.stopPropagation()
+                            setDialogIndex(0)
+                            setDialog({ type: "commentMenu", id: comment.id })
+                            return
+                          }
+                          if (event.button !== MouseButton.LEFT) return
+                          if (commentSelecting() && keymap() === "opencode") {
+                            event.stopPropagation()
+                            startCommentDrag(event.x, event.y)
+                            return
+                          }
+                          patchMouseDown = { x: event.x, y: event.y }
+                        }}
+                        onMouseDrag={(event) => {
+                          if (!commentSelecting() || keymap() !== "opencode") return
+                          event.stopPropagation()
+                          updateCommentDrag(event.x, event.y)
                         }}
                         onMouseUp={(event) => {
                           if (event.button !== MouseButton.LEFT) return
                           event.stopPropagation()
+                          if (commentSelecting() && keymap() === "opencode") {
+                            updateCommentDrag(event.x, event.y)
+                            return
+                          }
                           const start = patchMouseDown
                           patchMouseDown = undefined
                           const dragged = start
                             ? Math.abs(event.x - start.x) > 1 || Math.abs(event.y - start.y) > 1
                             : event.isDragging === true
+                          if (!dragged) {
+                            const gutterLine = gutterLineAt(commentRenderContext, vim.document(), event.x, event.y)
+                            const gutterComment = commentAtLine(gutterLine)
+                            if (gutterComment) {
+                              toggleCommentExpansion(gutterComment)
+                              return
+                            }
+                            const comment = commentAtScreen(event.x, event.y)
+                            if (comment) {
+                              const current = commentCard()
+                              if (current?.type === "edit" && current.id === comment.id) return
+                              if (!(current?.type === "view" && current.id === comment.id)) {
+                                openCommentView(comment)
+                                return
+                              }
+                            }
+                          }
                           if (keymap() === "vim") {
                             if (dragged) return
                             if (vimApi?.moveCursorToScreen(event.x, event.y)) return
@@ -1125,8 +2103,13 @@ export function DiffViewer(props: {
                                   patchDiffs.set(entry.fileIndex, component)
                                   onCleanup(() => patchDiffs.delete(entry.fileIndex))
                                 }} diff={patch()} scroll={() => scroll} hunkFg={theme.diff.text.hunkHeader}
+                                  card={cardPlacement()?.fileIndex === entry.fileIndex
+                                    ? cardPlacement()?.placement : undefined}
+                                  indicators={commentIndicators().get(entry.fileIndex)}
+                                  selection={commentSelection().get(entry.fileIndex)}
                                   view={entry.file.status === "modified" ? view() : "unified"}
                                   filetype={filetype(entry.file.file)} syntaxStyle={syntax()} showLineNumbers
+                                  selectionBg={tint(theme.diff.background.context, theme.text.action.primary.selected, 0.4)}
                                   gutterPadding={compact() ? 1 : 0} width="100%" wrapMode="char" fg={theme.text.base}
                                   addedBg={theme.diff.background.added} removedBg={theme.diff.background.removed}
                                   contextBg={theme.diff.background.context} addedSignColor={theme.diff.highlight.added}
@@ -1206,6 +2189,78 @@ export function DiffViewer(props: {
               <text fg={theme.text.muted}>{label}</text></box>}</For>
           </DialogFrame>
         </Show>
+        <Show when={state().type === "comments"}>
+          <DialogFrame title="Comments" width={88}>
+            <For each={sortedComments()}>{(comment, index) => {
+              const selected = () => dialogIndex() === index()
+              return (
+                <box flexDirection="row" gap={1} height={1}
+                  backgroundColor={selected() ? theme.background.action.primary.focused : undefined}
+                  onMouseUp={(event) => {
+                    if (event.button !== MouseButton.LEFT) return
+                    event.stopPropagation()
+                    setDialogIndex(index())
+                    closeDialog()
+                    openCommentView(comment)
+                  }}>
+                  <text fg={selected() ? theme.text.action.primary.focused : theme.text.base}
+                    flexShrink={0} wrapMode="none">{commentLabel(comment)}</text>
+                  <text fg={theme.text.muted} flexGrow={1} minWidth={0} wrapMode="none" truncate>
+                    {commentPreview(comment)}
+                  </text>
+                </box>
+              )
+            }}</For>
+            <text fg={theme.text.muted}>enter show · e edit · d delete · esc close</text>
+          </DialogFrame>
+        </Show>
+        <Show when={state().type === "export"}>
+          <Picker title="Export comments" options={exportOptions()} index={dialogIndex()}
+            onSelect={setDialogIndex} />
+        </Show>
+        <Show when={state().type === "exportFile"}>
+          <DialogFrame title="Export to file" width={76}>
+            <text fg={theme.text.muted}>Markdown is written relative to the workspace.</text>
+            <input placeholder="comments.md" value={exportPath()}
+              onInput={(value) => {
+                setExportPath(value)
+                setExportError(undefined)
+              }}
+              ref={(element: InputRenderable) => queueMicrotask(() => {
+                element.focus()
+                element.selectAll()
+              })}
+              focusedTextColor={theme.text.base} focusedBackgroundColor={theme.background.raised.base}
+              placeholderColor={theme.text.muted} cursorColor={theme.text.base} />
+            <Show when={exportError()} fallback={<text fg={theme.text.muted}>enter export · esc back</text>}>
+              <text fg={theme.text.feedback.error.base}>{exportError()}</text>
+            </Show>
+          </DialogFrame>
+        </Show>
+        <Show when={state().type === "exit"}>
+          <Picker title="Unsaved comments" options={exitOptions()} index={dialogIndex()}
+            onSelect={setDialogIndex} />
+        </Show>
+        <Show when={state().type === "commentDelete"}>
+          <DialogFrame title="Delete comment" width={70}>
+            <text fg={theme.text.base}>Delete this comment?</text>
+            <For each={["Delete", "Cancel"]}>{(label, index) =>
+              <PickerRow title={label} selected={dialogIndex() === index()} onMouseUp={() => {
+                setDialogIndex(index())
+                if (index() === 0) {
+                  deleteComment((state() as { id: string }).id)
+                  closeDialog()
+                } else {
+                  closeDialog()
+                }
+              }} />}</For>
+            <text fg={theme.text.muted}>enter select · esc cancel</text>
+          </DialogFrame>
+        </Show>
+        <Show when={state().type === "commentMenu"}>
+          <Picker title="Comment" options={commentMenuOptions((state() as { id: string }).id)}
+            index={dialogIndex()} onSelect={setDialogIndex} />
+        </Show>
         <Show when={state().type === "menu"}>
           <Picker title={files()[(state() as { fileIndex: number }).fileIndex]?.file ?? "File"}
             options={[{ title: reviewed().has(files()[(state() as { fileIndex: number }).fileIndex]?.file ?? "")
@@ -1243,6 +2298,9 @@ export function DiffViewer(props: {
                   <For each={savedWindow().items}>{(review, index) => {
                     const selected = () => dialogIndex() === savedWindow().start + index()
                     const complete = () => review.fileCount > 0 && review.reviewed.length >= review.fileCount
+                    const commentLabel = (review.commentCount ?? 0) > 0
+                      ? ` · ${review.commentCount} comments`
+                      : ""
                     return (
                       <box id={`saved-review-${review.id}`} flexDirection="row" gap={1} height={1}
                         backgroundColor={selected() ? theme.background.action.primary.focused : undefined}
@@ -1256,7 +2314,7 @@ export function DiffViewer(props: {
                           {`${complete() ? "✓ " : ""}${review.name}`}
                         </text>
                         <text fg={theme.text.muted} flexShrink={0} wrapMode="none">
-                          {`${review.source} · ${review.reviewed.length}/${review.fileCount} · ${formatBytes(review.bytes)} · ${formatTimestamp(review.updatedAt)}`}
+                          {`${review.source} · ${review.reviewed.length}/${review.fileCount}${commentLabel} · ${formatBytes(review.bytes)} · ${formatTimestamp(review.updatedAt)}`}
                         </text>
                       </box>
                     )

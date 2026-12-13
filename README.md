@@ -26,6 +26,7 @@ was extracted from.
 - All 34 bundled OpenCode color themes with runtime `t` / `T` switching
 - Dark and light modes
 - OpenCode or Vim keybindings with NORMAL, VISUAL and COMMAND modes
+- Inline line comments with Markdown export to file, clipboard, or stdout, saved with reviews
 - Copy-on-select in OpenCode mode and `y` / `yy` in Vim mode, with host clipboard and OSC 52 support
 - Persistent theme, layout, keymap, and scroll settings
 
@@ -104,11 +105,15 @@ The default keymap is OpenCode. Start with `--keymap vim` or set
 | `d` | Choose source or base |
 | `t` / `T` | Next/previous color theme |
 | `m` | Mark file reviewed |
+| `C` / `c` | Comment selection / comment list |
+| `e` | Export comments (file, clipboard, or stdout) |
 | `Ctrl+S` / `S` | Save a named review snapshot |
 | `r` | Open saved reviews |
 | `?` | Help |
 | Mouse drag | Copy selected text and show a toast |
 | `q`, `Esc`, `Ctrl+C` | Close |
+
+Click a highlighted line number to expand or collapse its comment.
 
 ### Vim keymap
 
@@ -125,6 +130,9 @@ The default keymap is OpenCode. Start with `--keymap vim` or set
 | `}` / `{` | Previous/next file |
 | `v` / `V` | VISUAL character / line |
 | `y` / `yy` | Copy selection / current line |
+| `C` | Comment selection; `Enter` confirms |
+| `c` | Comment list (NORMAL); create from selection (VISUAL) |
+| `e` | Export comments (file, clipboard, or stdout) |
 | `/` / `?` | Search forward/backward |
 | `n` / `N` | Next/previous match |
 | `:` | COMMAND mode |
@@ -138,11 +146,13 @@ The default keymap is OpenCode. Start with `--keymap vim` or set
 See [Vim mode](docs/features/vim-mode.md) for commands and selection details.
 
 Reviewed state and source/base last only for the current process unless the
-review is saved with `Ctrl+S`; saved reviews keep the diff, timestamps, and
-progress under the state directory. Theme, layout, keymap, and scroll settings
-persist in the config file. Image previews show the working tree only; committed
-and deleted images are never substituted with working-tree content. OpenCode
-session-based “Last turn” diffs are outside this tool's scope.
+review is saved with `Ctrl+S`; saved reviews keep the diff, timestamps,
+comments, and progress under the state directory. Comments also export to
+Markdown with `e` / `:export`, which offers file, clipboard, and stdout targets.
+Theme, layout, keymap, scroll, and the last export target persist in the config
+file. Image previews show the working tree only; committed and deleted images are
+never substituted with working-tree content. OpenCode session-based “Last turn”
+diffs are outside this tool's scope.
 
 ## npm packages
 
@@ -165,6 +175,7 @@ bun run build
 ```
 
 See [the architecture guide](docs/development/architecture.md),
+[comments](docs/features/comments.md),
 [saved reviews](docs/features/saved-reviews.md),
 [configuration](docs/features/configuration.md),
 [Vim mode](docs/features/vim-mode.md),

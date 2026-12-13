@@ -13,7 +13,8 @@ disk. Names are unique case-insensitively and limited to 80 characters.
 
 After a review has been saved, toggling reviewed markers continues to update the
 snapshot automatically. Progress writes only touch `meta.json`; the stored diff
-never changes.
+never changes. Comments are stored separately and also write back automatically
+while the review is open.
 
 Chrome and other terminals may still reserve `Ctrl+S` for flow control. Raw mode
 normally disables that, and `S` is available as a fallback.
@@ -43,7 +44,7 @@ with `--patch`, `--source`, and `--base` because the snapshot supplies those
 values.
 
 `--list-saved` prints tab-separated rows: name, update time, source, reviewed
-count, and size.
+count, comment count, and size.
 
 ## Storage
 
@@ -53,11 +54,16 @@ Snapshots live under the machine state directory:
 $OCDIFF_STATE_HOME/saved/<id>/            # when set, app root
 $XDG_STATE_HOME/ocdiff/saved/<id>/        # otherwise
 ~/.local/state/ocdiff/saved/<id>/
-  meta.json   # name, timestamps, origin, reviewed files, file summaries
-  diff.json   # complete DiffFile list including patches
+  meta.json      # name, timestamps, origin, reviewed files, file summaries
+  diff.json      # complete DiffFile list including patches
+  comments.json  # anchored line comments as structured data
 ```
 
 Directories are created with mode `0700` and files with `0600` because patches
 can contain source code. Named reviews are user data: they are never pruned
 automatically and are removed only through the list dialog or by deleting the
-directory.
+directory. Markdown is an export format, not an import source; `comments.json`
+is the structured copy.
+
+The list shows each review's comment count in addition to reviewed files, size,
+and update time.

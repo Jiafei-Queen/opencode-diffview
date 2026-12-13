@@ -1,10 +1,13 @@
 import { openSync } from "node:fs"
 import { ReadStream } from "node:tty"
+import { homedir } from "node:os"
 import path from "node:path"
 import { createGitProvider } from "./provider/git"
 import { createPatchProvider } from "./provider/patch"
 import { HELP, parseArguments } from "./cli"
-import { applyOverrides, loadSettings, mergeSettings, saveSettings, type SettingsChange } from "./config/settings"
+import { applyOverrides, loadSettings, mergeSettings, saveSettings, type SettingsChange, type SettingsOverrides } from "./config/settings"
+import { writeTextFile } from "./config/io"
+import { commentFormatFile } from "./config/paths"
 import type { ViewerPreferences } from "./ui/viewer"
 import { createSnapshotStore, readOnlySnapshotPort } from "./store/snapshot"
 import { runViewer } from "./ui/app"
@@ -34,6 +37,7 @@ async function main() {
         formatTimestamp(review.updatedAt),
         review.source,
         `${review.reviewed.length}/${review.fileCount}`,
+        `${review.commentCount ?? 0} comments`,
         formatBytes(review.bytes),
       ].join("\t"))
     }
@@ -50,11 +54,14 @@ async function main() {
   }
 
   const stored = await loadSettings()
-  const settings = applyOverrides(stored, args.overrides)
+  const settings = applyOverrides(applyOverrides(stored, environmentOverrides()), args.overrides)
   const cwd = path.resolve(args.cwd)
   const store = createSnapshotStore()
   const snapshots = args.noSave ? readOnlySnapshotPort(store) : store
   const opened = args.open === undefined ? undefined : await store.open(args.open)
+  const commentFormat = await readCommentFormat()
+  let exportedMarkdown: string | undefined
+  let stdoutMarkdown: string | undefined
   let patch: string | undefined
   if (opened === undefined && args.patch !== undefined) {
     patch = args.patch === "-" ? await Bun.stdin.text()
@@ -71,6 +78,7 @@ async function main() {
     source: opened.summary.source,
     base: opened.summary.base,
     detail: opened.summary.detail,
+    comments: opened.comments,
     opened: true,
   }
   const preferences: ViewerPreferences = {
@@ -80,6 +88,7 @@ async function main() {
     single: settings.single,
     scrollLines: settings.scroll.lines,
     scrollWheel: settings.scroll.wheel,
+    exportTarget: settings.comments.exportTarget,
   }
 
   let fileSettings = stored
@@ -102,6 +111,18 @@ async function main() {
       snapshots,
       workspace: cwd,
       snapshot,
+      commentFormat,
+      commentsClipboardOnExit: settings.comments.clipboardOnExit,
+      exportComments: (target, markdown) => {
+        const file = resolveExportPath(target, cwd)
+        return writeTextFile(file, markdown).then(() => file)
+      },
+      onCommentsExport: (markdown) => {
+        exportedMarkdown = markdown
+      },
+      onStdoutExport: (markdown) => {
+        stdoutMarkdown = markdown
+      },
       onThemeChange: (name) => persist({ theme: name }),
       onPreferencesChange: (value) => {
         const scroll = {
@@ -113,15 +134,54 @@ async function main() {
           ...(value.tree === undefined ? {} : { tree: value.tree }),
           ...(value.single === undefined ? {} : { single: value.single }),
           ...(value.view === undefined ? {} : { view: value.view }),
+          ...(value.exportTarget === undefined ? {} : { comments: { exportTarget: value.exportTarget } }),
           ...(Object.keys(scroll).length === 0 ? {} : { scroll }),
         })
       },
       stdin,
     })
+    const output = stdoutMarkdown ?? (settings.comments.stdout ? exportedMarkdown : undefined)
+    if (output !== undefined) {
+      process.stdout.write(`${output}\n`)
+    }
   } finally {
     if (stdin !== process.stdin) stdin.destroy()
     await writes
   }
+}
+
+async function readCommentFormat() {
+  try {
+    return await Bun.file(commentFormatFile()).text()
+  } catch {
+    return undefined
+  }
+}
+
+function environmentOverrides(): SettingsOverrides {
+  const overrides: { commentsClipboard?: boolean; commentsStdout?: boolean } = {}
+  const clipboard = envBoolean(process.env.OCDIFF_COMMENTS_CLIPBOARD)
+  if (clipboard !== undefined) overrides.commentsClipboard = clipboard
+  const stdout = envBoolean(process.env.OCDIFF_COMMENTS_STDOUT)
+  if (stdout !== undefined) overrides.commentsStdout = stdout
+  return overrides
+}
+
+function envBoolean(value: string | undefined) {
+  if (value === undefined) return
+  const normalized = value.trim().toLocaleLowerCase()
+  if (normalized === "1" || normalized === "true" || normalized === "yes" || normalized === "on") return true
+  if (normalized === "0" || normalized === "false" || normalized === "no" || normalized === "off") return false
+  return undefined
+}
+
+function resolveExportPath(target: string, cwd: string) {
+  const value = target.trim()
+  if (value.length === 0) throw new Error("An export path is required.")
+  const expanded = value === "~"
+    ? homedir()
+    : value.startsWith("~/") ? path.join(homedir(), value.slice(2)) : value
+  return path.resolve(cwd, expanded)
 }
 
 async function openTerminalInput() {
