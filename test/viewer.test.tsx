@@ -95,6 +95,32 @@ test("scrolls by the configured keyboard step and wheel speed", async () => {
   }
 })
 
+test("shows the diff scrollbar only when the pane overflows", async () => {
+  const patchFor = (count: number) => {
+    const lines = Array.from({ length: count }, (_, index) => `+line ${index}`).join("\n")
+    return `diff --git a/scroll.txt b/scroll.txt\nnew file mode 100644\n--- /dev/null\n+++ b/scroll.txt\n@@ -0,0 +1,${count} @@\n${lines}\n`
+  }
+  const render = (count: number) => testRender(() => (
+    <ThemeProvider mode="dark">
+      <DiffViewer provider={createPatchProvider(patchFor(count))} onClose={() => {}} />
+    </ThemeProvider>
+  ), { width: 100, height: 20, kittyKeyboard: true })
+  const overflowing = await render(80)
+  const fitting = await render(3)
+  try {
+    await settle(overflowing)
+    const scrolled = overflowing.renderer.root.findDescendantById("diff-patches") as ScrollBoxRenderable
+    expect(scrolled.verticalScrollBar.visible).toBe(true)
+
+    await settle(fitting)
+    const fixed = fitting.renderer.root.findDescendantById("diff-patches") as ScrollBoxRenderable
+    expect(fixed.verticalScrollBar.visible).toBe(false)
+  } finally {
+    overflowing.renderer.destroy()
+    fitting.renderer.destroy()
+  }
+})
+
 test("keeps the file tree highlight in sync with diff scrolling", async () => {
   const lines = (name: string, count: number) => Array.from({ length: count }, (_, index) => `+${name} ${index}`).join("\n")
   const patch = `diff --git a/first.txt b/first.txt\nnew file mode 100644\n--- /dev/null\n+++ b/first.txt\n@@ -0,0 +1,200 @@\n${lines("first", 200)}\n`

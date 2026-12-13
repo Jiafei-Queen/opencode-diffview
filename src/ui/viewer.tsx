@@ -1971,7 +1971,13 @@ export function DiffViewer(props: {
                   element.onMouseScroll = () => clearSelection()
                   element.afterLayout(() => setScrollTop(element.scrollTop))
                 }}
-                  flexGrow={1} minHeight={0} verticalScrollbarOptions={{ visible: false }}
+                  flexGrow={1} minHeight={0}
+                  verticalScrollbarOptions={{
+                    trackOptions: {
+                      foregroundColor: theme.scrollbar.base,
+                      backgroundColor: theme.diff.background.context,
+                    },
+                  }}
                   horizontalScrollbarOptions={{ visible: false }}>
                   <For each={visibleFiles()}>{(entry, index) => {
                     const isReviewed = () => reviewed().has(entry.file.file)
