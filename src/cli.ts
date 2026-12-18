@@ -22,6 +22,9 @@ export type CliArguments =
       patch?: string
       open?: string
       noSave: boolean
+      web: boolean
+      port?: number
+      noOpen: boolean
       overrides: SettingsOverrides
     }
 
@@ -42,6 +45,9 @@ export function parseArguments(argv: readonly string[]): CliArguments {
   let commentsStdout: boolean | undefined
   let open: string | undefined
   let noSave = false
+  let web = false
+  let port: number | undefined
+  let noOpen = false
   let saved = false
   let sourceExplicit = false
   let help = false
@@ -81,6 +87,14 @@ export function parseArguments(argv: readonly string[]): CliArguments {
     }
     if (argument === "--no-save") {
       noSave = true
+      continue
+    }
+    if (argument === "--web") {
+      web = true
+      continue
+    }
+    if (argument === "--no-open") {
+      noOpen = true
       continue
     }
     if (argument === "--comments-clipboard") {
@@ -123,6 +137,7 @@ export function parseArguments(argv: readonly string[]): CliArguments {
     else if (flag === "--view") view = parseChoice(flag, value(), ["auto", "split", "unified"])
     else if (flag === "--scroll-lines") scrollLines = parseNumber(flag, value(), SCROLL_LINES_MIN, SCROLL_LINES_MAX, true)
     else if (flag === "--scroll-wheel") scrollWheel = parseNumber(flag, value(), SCROLL_WHEEL_MIN, SCROLL_WHEEL_MAX)
+    else if (flag === "--port") port = parseNumber(flag, value(), 0, 65535, true)
     else throw new Error(`Unknown argument: ${argument}`)
   }
 
@@ -137,6 +152,8 @@ export function parseArguments(argv: readonly string[]): CliArguments {
   if (open && (base || sourceExplicit)) throw new Error("--open cannot be used with --base or --source.")
   if (patch && base) throw new Error("--base cannot be used with patch input.")
   if (patch && source !== "branch") throw new Error("--source cannot be used with patch input.")
+  if (port !== undefined && !web) throw new Error("--port requires --web.")
+  if (noOpen && !web) throw new Error("--no-open requires --web.")
   return {
     type: "run",
     cwd,
@@ -145,6 +162,9 @@ export function parseArguments(argv: readonly string[]): CliArguments {
     patch,
     ...(open === undefined ? {} : { open }),
     noSave,
+    web,
+    ...(port === undefined ? {} : { port }),
+    noOpen,
     overrides: {
       ...(theme === undefined ? {} : { theme }),
       ...(mode === undefined ? {} : { mode }),
@@ -180,7 +200,13 @@ A standalone terminal diff viewer extracted from OpenCode's TUI
 Usage:
   ocdiff [options]
   ocdiff --patch <file>
+  ocdiff --web [--port <n>] [--no-open]
   git diff HEAD | ocdiff -
+
+Web:
+  --web                      Serve the diff viewer on localhost and open it
+  --port <n>                 Web server port (default: 4317, 0 picks a free port)
+  --no-open                  Do not open the browser automatically
 
 Git options:
   --cwd <directory>          Repository directory (default: cwd)
@@ -205,7 +231,7 @@ Comments:
 Display:
   --theme <name>             Color theme (default: config or opencode2)
   --mode <mode>              dark or light (default: config or dark)
-  --keymap <map>             opencode or vim (default: config or opencode)
+  --keymap <map>             opencode or vim for the TUI (default: config or opencode)
   --list-themes              List available color themes
   --view <mode>              auto, split, or unified (default: config or auto)
   --scroll-lines <n>         Lines per j/k in OpenCode keymap (1-20, default: 1)

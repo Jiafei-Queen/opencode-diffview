@@ -1,6 +1,7 @@
 import { createSolidTransformPlugin } from "@opentui/solid/bun-plugin"
 import type { BunPlugin } from "bun"
 import path from "node:path"
+import { buildWeb } from "./build-web"
 
 const TARGETS = new Set([
   "darwin-arm64", "darwin-x64",
@@ -35,6 +36,7 @@ const libcDefine = compile && linux
   ? { define: { "process.env.OPENTUI_LIBC": JSON.stringify(musl ? "musl" : "glibc") } }
   : {}
 if (compile && linux) plugins.push(dropOtherLibcPackage(arch, musl))
+await buildWeb()
 const result = await Bun.build({
   entrypoints: [path.resolve(import.meta.dir, "../src/index.ts")],
   plugins,

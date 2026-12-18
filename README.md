@@ -29,6 +29,8 @@ was extracted from.
 - Inline line comments with Markdown export to file, clipboard, or stdout, saved with reviews
 - Copy-on-select in OpenCode mode and `y` / `yy` in Vim mode, with host clipboard and OSC 52 support
 - Persistent theme, layout, keymap, and scroll settings
+- Local web viewer (`ocdiff --web`) with a native browser UI sharing the same
+  diff, comment, review, theme, and settings data as the TUI
 
 ## Install from source
 
@@ -68,6 +70,9 @@ ocdiff --keymap vim
 # Discover theme names
 ocdiff --list-themes
 
+# Open the browser UI on localhost
+ocdiff --web
+
 # Save a review from the viewer with Ctrl+S, then reopen it later
 ocdiff --list-saved
 ocdiff --open "payments refactor"
@@ -77,7 +82,10 @@ Display options include `--theme <name>` (default from config or `opencode2`),
 `--mode dark|light`, `--keymap opencode|vim`, `--view auto|split|unified`,
 `--no-tree`, and `--single`. Scroll speed is adjustable with `--scroll-lines
 <1-20>` for `j`/`k` and arrow keys and `--scroll-wheel <0.25-5>` for the mouse
-wheel.
+wheel. For the web viewer, `--port <n>` selects the local port (default 4317;
+`0` picks a free port) and `--no-open` skips opening the browser. The web
+viewer supports the OpenCode keymap only and binds to localhost with a
+per-launch access token; see [Web viewer](docs/features/web.md).
 
 Theme, layout, keymap, and scroll settings are read from
 `$XDG_CONFIG_HOME/ocdiff/config.json`; interactive changes such as `t`, `b`,
@@ -175,6 +183,7 @@ bun run build
 ```
 
 See [the architecture guide](docs/development/architecture.md),
+[Web viewer](docs/features/web.md),
 [comments](docs/features/comments.md),
 [saved reviews](docs/features/saved-reviews.md),
 [configuration](docs/features/configuration.md),

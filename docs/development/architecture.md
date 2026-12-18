@@ -126,6 +126,39 @@ provider's `loadImage`; clicking it opens a local enlarge dialog. Committed
 comparisons never show the working-tree image, and deleted images have no
 previous-revision preview.
 
+## Web viewer
+
+`ocdiff --web` starts a local HTTP server (`src/server/web-server.ts`) and
+serves a dependency-free browser UI bundled from `src/web/`. The TUI and web
+viewer are separate presentation layers over the same providers, comment
+anchors/formatters, file tree, snapshot store, settings, and theme palettes.
+
+The browser bundle is built by `script/build-web.ts` into `dist/web/` and
+inlined into `src/server/embedded-assets.ts`, so the compiled `ocdiff` binary
+still contains both viewers. `src/server/protocol.ts` holds the shared request
+and response types. The server binds to `127.0.0.1`, validates `Host`/`Origin`,
+and requires a per-launch token on `/api/*`; `cwd` is fixed at launch, image
+requests are limited to working-content files inside the workspace, and
+`--no-save` keeps snapshots and settings read-only. Diff and saved-review
+transitions use session generations so a stale response cannot replace the
+current provider or source.
+
+Routes cover initial state, diff fetching, branch/default-base queries,
+themes (resolved palettes serialized to CSS variables), image bytes, settings
+updates, and saved-review list/save/open/progress/comments/delete. The client
+keeps transient UI state (selection, dialogs, scroll) locally and persists
+settings through the same serialized writer as the TUI. `src/web/app.ts` is a
+small DOM store with delegated events; `src/web/review-session.ts` serializes
+saved-review writes and restores the first unreviewed file. `src/web/diff.ts`
+builds unified/split rows from the shared patch parser, `src/web/highlight.ts`
+tokenizes lines into theme syntax classes, and `src/web/theme.ts` applies
+palette variables.
+
+The web viewer intentionally supports only the OpenCode keymap. Native
+selection/copy replaces OSC 52, exports download Markdown or copy to the
+clipboard, and syntax highlighting is a lightweight tokenizer rather than
+Tree-sitter.
+
 ## Configuration
 
 `src/config/settings.ts` owns the settings schema, per-field validation, and CLI
@@ -177,5 +210,12 @@ Bun's event loop alive even after `destroy()`.
   reviewed-state retention, and base-search input isolation
 - `test/image.test.tsx`, `test/viewer-image.test.tsx`: image decode, abort,
   error recovery, and the committed-image constraint
+- `test/web-server.test.ts`: web assets, local auth/host checks, diff/theme/
+  settings routes, saved-review lifecycle, stale request handling, and images
+- `test/web-review-session.test.ts`: serialized review writes and file restore
+- `test/web-api.test.ts`: unload-safe review request behavior
+- `test/web-style.test.ts`: split-cell diff kind styling
 
-Run checks from the project root with `bun run check`.
+Run checks from the project root with `bun run check`. `bun run build:web`
+rebuilds the browser assets and the generated embedded-assets module; `test`
+and `typecheck` run it first, and the test preload builds it if missing.

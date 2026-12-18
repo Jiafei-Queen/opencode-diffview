@@ -6,6 +6,7 @@ import { createGitProvider } from "./provider/git"
 import { createPatchProvider } from "./provider/patch"
 import { HELP, parseArguments } from "./cli"
 import { applyOverrides, loadSettings, mergeSettings, saveSettings, type SettingsChange, type SettingsOverrides } from "./config/settings"
+import type { WebSettingsUpdate } from "./server/protocol"
 import { writeTextFile } from "./config/io"
 import { commentFormatFile } from "./config/paths"
 import type { ViewerPreferences } from "./ui/viewer"
@@ -44,8 +45,8 @@ async function main() {
     return
   }
   if (args.type !== "run") return
-  if (!process.stdout.isTTY) throw new Error("ocdiff requires an interactive terminal on stdout.")
-  if (args.patch === "-" && process.platform === "win32" && !process.stdin.isTTY) {
+  if (!args.web && !process.stdout.isTTY) throw new Error("ocdiff requires an interactive terminal on stdout.")
+  if (!args.web && args.patch === "-" && process.platform === "win32" && !process.stdin.isTTY) {
     throw new Error(
       "Piped stdin patch input (-) is not supported on Windows: the console cannot be reopened "
       + "for interactive input while stdin is a pipe. Use --patch <file>, or process substitution "
@@ -99,6 +100,48 @@ async function main() {
     fileSettings = mergeSettings(fileSettings, change)
     const next = fileSettings
     writes = writes.then(() => saveSettings(next)).catch(() => {})
+  }
+
+  if (args.web) {
+    const { startWebServer } = await import("./server/web-server")
+    const webSnapshot = snapshot === undefined ? undefined : {
+      id: snapshot.id,
+      name: snapshot.name,
+      reviewed: snapshot.reviewed,
+      ...(snapshot.cwd === undefined ? {} : { cwd: snapshot.cwd }),
+      ...(snapshot.source === undefined ? {} : { source: snapshot.source }),
+      ...(snapshot.base === undefined ? {} : { base: snapshot.base }),
+      ...(snapshot.detail === undefined ? {} : { detail: snapshot.detail }),
+      ...(snapshot.comments === undefined ? {} : { comments: snapshot.comments }),
+      opened: true,
+    }
+    const server = await startWebServer({
+      workspace: cwd,
+      cwd,
+      provider,
+      settings,
+      snapshots,
+      ...(webSnapshot === undefined ? {} : { snapshot: webSnapshot }),
+      ...(commentFormat === undefined ? {} : { commentFormat }),
+      ...(args.port === undefined ? {} : { port: args.port }),
+      persistSettings: (change) => persist(webChangeToSettingsChange(change)),
+    })
+    console.log(`ocdiff web: ${server.url}`)
+    if (!args.noOpen) openBrowser(server.url)
+    try {
+      await new Promise<void>((resolve) => {
+        const stop = () => {
+          server.stop()
+          resolve()
+        }
+        process.once("SIGINT", stop)
+        process.once("SIGTERM", stop)
+      })
+    } finally {
+      server.stop()
+      await writes
+    }
+    return
   }
 
   const stdin = process.stdin.isTTY ? process.stdin : await openTerminalInput()
@@ -182,6 +225,37 @@ function resolveExportPath(target: string, cwd: string) {
     ? homedir()
     : value.startsWith("~/") ? path.join(homedir(), value.slice(2)) : value
   return path.resolve(cwd, expanded)
+}
+
+function webChangeToSettingsChange(change: WebSettingsUpdate): SettingsChange {
+  return {
+    ...(change.theme === undefined ? {} : { theme: change.theme }),
+    ...(change.mode === undefined ? {} : { mode: change.mode }),
+    ...(change.view === undefined ? {} : { view: change.view }),
+    ...(change.tree === undefined ? {} : { tree: change.tree }),
+    ...(change.single === undefined ? {} : { single: change.single }),
+    ...(change.exportTarget === undefined ? {} : { comments: { exportTarget: change.exportTarget } }),
+    ...(change.scrollLines === undefined && change.scrollWheel === undefined
+      ? {}
+      : {
+          scroll: {
+            ...(change.scrollLines === undefined ? {} : { lines: change.scrollLines }),
+            ...(change.scrollWheel === undefined ? {} : { wheel: change.scrollWheel }),
+          },
+        }),
+  }
+}
+
+function openBrowser(url: string) {
+  try {
+    const command = process.platform === "darwin"
+      ? ["open", url]
+      : process.platform === "win32" ? ["cmd", "/c", "start", "", url] : ["xdg-open", url]
+    const child = Bun.spawn(command, { stdin: "ignore", stdout: "ignore", stderr: "ignore" })
+    child.unref()
+  } catch {
+    // Opening the browser is best-effort; the URL is printed above.
+  }
 }
 
 async function openTerminalInput() {

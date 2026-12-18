@@ -27,7 +27,9 @@ bun run build -- --compile --target windows-x64
 ```
 
 A selected target is written to `dist/<target>/`. The current-platform build is
-written directly to `dist/`. Compiled binaries disable Bunfig, dotenv, tsconfig,
+written directly to `dist/`. The build first bundles the web viewer into
+`dist/web/` and generates `src/server/embedded-assets.ts` so web assets are
+embedded in the binary. Compiled binaries disable Bunfig, dotenv, tsconfig,
 and package-json autoloading so development preloads are not required on user
 machines.
 

@@ -15,12 +15,13 @@
     "NOTICE"
   ],
   "scripts": {
-    "dev": "bun run src/index.ts",
+    "dev": "bun run build:web && bun run src/index.ts",
+    "build:web": "bun run script/build-web.ts",
     "build": "bun run script/build.ts",
     "pack": "bun run script/pack.ts",
-    "test": "bun test --timeout 30000",
-    "typecheck": "tsc --noEmit",
-    "check": "bun run typecheck && bun run test"
+    "test": "bun run build:web && bun test --timeout 30000",
+    "typecheck": "bun run build:web && tsc --noEmit",
+    "check": "bun run build:web && bun run typecheck && bun run test"
   },
   "dependencies": {
     "@opencode/theme": "2.3.0",

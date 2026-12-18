@@ -3,7 +3,7 @@ import { parseArguments } from "../src/cli"
 
 test("parses Git display options", () => {
   expect(parseArguments(["--cwd", "/repo", "--base=main", "--source", "committed", "--view", "unified", "--single", "--no-tree"])).toEqual({
-    type: "run", cwd: "/repo", source: "committed", base: "main", noSave: false,
+    type: "run", cwd: "/repo", source: "committed", base: "main", noSave: false, web: false, noOpen: false,
     overrides: { view: "unified", tree: false, single: true },
   })
 })
@@ -48,6 +48,17 @@ test("opens and lists saved reviews", () => {
 
 test("disables writes with --no-save", () => {
   expect(parseArguments(["--no-save"])).toMatchObject({ type: "run", noSave: true })
+})
+
+test("parses web server options", () => {
+  expect(parseArguments(["--web"])).toMatchObject({ type: "run", web: true, noOpen: false })
+  expect(parseArguments(["--web", "--port", "8080", "--no-open"])).toMatchObject({
+    type: "run", web: true, port: 8080, noOpen: true,
+  })
+  expect(parseArguments(["--web", "--port=0"])).toMatchObject({ type: "run", port: 0 })
+  expect(() => parseArguments(["--port", "8080"])).toThrow("--port")
+  expect(() => parseArguments(["--no-open"])).toThrow("--no-open")
+  expect(() => parseArguments(["--web", "--port", "70000"])).toThrow("--port")
 })
 
 test("parses comment export options", () => {

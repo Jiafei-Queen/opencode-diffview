@@ -1,4 +1,7 @@
 import { NativeError, NativeStatus, OptimizedBuffer } from "@opentui/core"
+import { ensureWebAssets } from "../script/build-web"
+
+await ensureWebAssets()
 
 // OpenTUI's test renderer can read a frame while its native writer is flushing.
 const frames = new WeakMap<OptimizedBuffer, Uint8Array>()

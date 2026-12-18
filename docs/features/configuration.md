@@ -68,7 +68,10 @@ silently reopening a different comparison would be surprising. `ocdiff` never
 creates config files inside the repository.
 
 `--no-save` disables config writes and every saved-review write while still
-allowing configuration and saved reviews to be read.
+allowing configuration and saved reviews to be read. The web viewer
+(`ocdiff --web`) shares this config file and saved-review store; its theme,
+mode, layout, tree, single-file, and export changes are written through the
+same settings writer, subject to `--no-save`.
 
 ## Failure handling
 
