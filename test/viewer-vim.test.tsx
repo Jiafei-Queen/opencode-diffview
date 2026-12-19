@@ -1,11 +1,21 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
-import { CodeRenderable, type Renderable, type ScrollBoxRenderable } from "@opentui/core"
+import { CodeRenderable, TextAttributes, TextRenderable, type Renderable, type ScrollBoxRenderable } from "@opentui/core"
 import { testRender } from "@opentui/solid"
 import { createPatchProvider } from "../src/provider/patch"
 import { ThemeProvider } from "../src/ui/theme"
 import { DiffViewer, type ViewerPreferences } from "../src/ui/viewer"
 import { ADDED_PATCH, MODIFIED_PATCH } from "./fixtures"
+
+function highlightedTreeRow(root: Renderable): number | undefined {
+  for (let fileIndex = 0; ; fileIndex++) {
+    const row = root.findDescendantById(`diff-file-row-${fileIndex}`)
+    if (!row) return undefined
+    const bold = (node: Renderable): boolean => (node instanceof TextRenderable
+      && (node.attributes & TextAttributes.BOLD) !== 0) || node.getChildren().some(bold)
+    if (bold(row)) return fileIndex
+  }
+}
 
 async function settle(app: Awaited<ReturnType<typeof testRender>>) {
   await app.renderOnce()
@@ -194,6 +204,35 @@ test("keeps convenience keys and migrates conflicting file navigation", async ()
     app.mockInput.pressKey("n")
     await settle(app)
     expect(app.captureCharFrame()).toContain("No previous search")
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("keeps the marked file selected and anchored in vim mode", async () => {
+  const patch = addedFile("vim-big.txt", 200) + addedFile("vim-next.txt", 60)
+  const app = await testRender(() => (
+    <ThemeProvider mode="dark">
+      <DiffViewer provider={createPatchProvider(patch)}
+        preferences={{ keymap: "vim" }} onClose={() => {}} />
+    </ThemeProvider>
+  ), { width: 120, height: 24, kittyKeyboard: true })
+  try {
+    await settle(app)
+    const scroll = app.renderer.root.findDescendantById("diff-patches") as ScrollBoxRenderable
+    scroll.scrollTo(120)
+    await settle(app)
+    app.mockInput.pressKey("m")
+    await settle(app)
+    expect(scroll.scrollTop).toBe(0)
+    expect(highlightedTreeRow(app.renderer.root)).toBe(0)
+    const frame = app.captureCharFrame()
+    expect(frame).toContain("vim-big.txt")
+    expect(frame).toContain("vim-next.txt")
+
+    app.mockInput.pressKey("j")
+    await settle(app)
+    expect(highlightedTreeRow(app.renderer.root)).toBe(1)
   } finally {
     app.renderer.destroy()
   }

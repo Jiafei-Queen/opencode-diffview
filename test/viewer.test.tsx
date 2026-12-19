@@ -207,6 +207,32 @@ test("anchors the viewport to the file when marking it reviewed", async () => {
   }
 })
 
+test("anchors a selected file after marking it reviewed", async () => {
+  const app = await testRender(() => (
+    <ThemeProvider mode="dark">
+      <DiffViewer provider={createPatchProvider(addedFile("big.txt", 200) + addedFile("tail.txt", 60))}
+        onClose={() => {}} />
+    </ThemeProvider>
+  ), { width: 120, height: 24, kittyKeyboard: true })
+  try {
+    await settle(app)
+    const scroll = app.renderer.root.findDescendantById("diff-patches") as ScrollBoxRenderable
+    scroll.scrollTo(120)
+    await settle(app)
+    // Selecting the file body keeps the selection while the header is off-screen.
+    await app.mockMouse.click(60, 8)
+    await settle(app)
+    app.mockInput.pressKey("m")
+    await settle(app)
+    expect(scroll.scrollTop).toBe(0)
+    const frame = app.captureCharFrame()
+    expect(frame).toContain("big.txt")
+    expect(frame).toContain("tail.txt")
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 test("marks the file at the viewport top after marking a lower file", async () => {
   const app = await testRender(() => (
     <ThemeProvider mode="dark">

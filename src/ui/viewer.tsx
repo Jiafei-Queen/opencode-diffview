@@ -318,13 +318,46 @@ export function DiffViewer(props: {
     }) ?? fileIndexes()[0]
   }
 
+  // Marking a file reviewed removes it from the Vim document, so the cursor
+  // moves to the next file. Keep the marked file selected until the cursor
+  // moves again.
+  const [pinnedReviewedFile, setPinnedReviewedFile] = createSignal<number>()
+  let pinnedCursor: string | null | undefined
+
   function activeFileIndex(): number | undefined {
+    const pinned = pinnedReviewedFile()
+    if (pinned !== undefined) return pinned
     if (keymap() === "vim") {
       const fromCursor = vimApi?.cursorFileIndex()
       if (fromCursor !== undefined) return fromCursor
     }
     return currentFileIndex()
   }
+
+  createEffect(() => {
+    const pinned = pinnedReviewedFile()
+    if (pinned === undefined) {
+      pinnedCursor = undefined
+      return
+    }
+    if (keymap() !== "vim") {
+      setPinnedReviewedFile(undefined)
+      pinnedCursor = undefined
+      return
+    }
+    const location = vimApi?.cursorLocation()
+    const key = location === undefined
+      ? null
+      : `${location.fileIndex}/${location.hunkIndex}/${location.lineIndex}/${location.column}`
+    if (pinnedCursor === undefined) {
+      pinnedCursor = key
+      return
+    }
+    if (key !== pinnedCursor) {
+      setPinnedReviewedFile(undefined)
+      pinnedCursor = undefined
+    }
+  })
 
   // Selection is independent of scrolling: clicking a file in the patch pane
   // selects it even when it cannot reach the viewport top. Scrolling drops the
@@ -360,11 +393,16 @@ export function DiffViewer(props: {
   function scrollToFile(
     fileIndex: number | undefined,
     offset = 0,
-    options: { moveCursor?: boolean; after?: () => void } = {},
+    options: {
+      moveCursor?: boolean
+      after?: () => void
+      afterLayout?: boolean
+      preserveSelection?: boolean
+    } = {},
   ) {
     if (fileIndex === undefined) return
-    selectFile(fileIndex, options.moveCursor ?? true)
-    renderer.requestAnimationFrame(() => {
+    if (!options.preserveSelection) selectFile(fileIndex, options.moveCursor ?? true)
+    const apply = () => {
       const node = patchNodes.get(fileIndex)
       if (node && scroll) {
         navigating = true
@@ -375,7 +413,9 @@ export function DiffViewer(props: {
         }
       }
       options.after?.()
-    })
+    }
+    if (options.afterLayout && scroll) scroll.afterLayout(apply)
+    else renderer.requestAnimationFrame(apply)
   }
 
   // Collapsing a reviewed file reflows the content and can clamp the scroll
@@ -425,7 +465,7 @@ export function DiffViewer(props: {
     if (scroll) scroll.scrollBy(direction * lineStep())
   }
 
-  function toggleReviewed(fileIndex: number, anchor = false) {
+  function toggleReviewed(fileIndex: number) {
     const file = files()[fileIndex]
     if (!file) return
     const wasReviewed = reviewed().has(file.file)
@@ -444,7 +484,15 @@ export function DiffViewer(props: {
     }
     // Collapsing shrinks the content above the viewport; keep the file's
     // header at the top instead of jumping past the following files.
-    if (anchor && !wasReviewed) scrollToFile(fileIndex)
+    if (!wasReviewed) {
+      scrollToFile(fileIndex, 0, {
+        afterLayout: true,
+        preserveSelection: true,
+        after: keymap() === "vim" ? () => setPinnedReviewedFile(fileIndex) : undefined,
+      })
+    } else if (keymap() === "vim") {
+      setPinnedReviewedFile(undefined)
+    }
   }
 
   function showNotice(text: string) {
@@ -1176,9 +1224,7 @@ export function DiffViewer(props: {
 
   function markCurrentFile() {
     const current = activeFileIndex()
-    if (current !== undefined) {
-      toggleReviewed(current, keymap() === "vim" ? false : selectedFile() === undefined)
-    }
+    if (current !== undefined) toggleReviewed(current)
   }
 
   function openSourceDialog() {

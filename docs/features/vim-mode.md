@@ -51,7 +51,8 @@ screen.
 Clicking diff text moves the cursor to the clicked line and column. Clicking a
 file header or a tree row moves to the first line of that file. Dragging still
 creates a text selection. The file tree highlight and current-file commands such
-as `m` and `:mark` follow the cursor.
+as `m` and `:mark` follow the cursor. After a file is marked reviewed, it
+stays selected until the cursor moves again.
 
 ## VISUAL
 

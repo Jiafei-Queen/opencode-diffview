@@ -1418,6 +1418,9 @@ export async function mountApp(root: HTMLElement, token: string) {
     renderSidebar()
     renderDiff()
     renderStatus()
+    // Collapsing removes the file body; re-anchor to its header instead of
+    // keeping the old scroll offset, which would land deeper in the diff.
+    if (!wasReviewed) scrollToFile(fileIndex)
   }
 
   function selectFile(fileIndex: number) {
